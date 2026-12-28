@@ -49,12 +49,47 @@ function seedDb() {
   };
 }
 
-let db;
-try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = seedDb(); }
+/* Storage: local JSON file, or Supabase (when SUPABASE_URL is set) for serverless hosting */
+const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SB_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+const USE_SB = !!SB_URL;
+let db, dbVersion = 0, dirty = false, fileLoaded = false;
+async function sb(method, query, body, extra = {}) {
+  const r = await fetch(`${SB_URL}/rest/v1/cgr_store${query}`, {
+    method,
+    headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', ...extra },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) throw new Error('Database error ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  return r.status === 204 ? null : r.json();
+}
+async function loadDb() {
+  dirty = false;
+  if (!USE_SB) {
+    if (fileLoaded) return;
+    fileLoaded = true;
+    try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = seedDb(); }
+  } else {
+    const rows = await sb('GET', '?id=eq.1&select=data,version');
+    if (rows.length) { db = rows[0].data; dbVersion = rows[0].version; }
+    else { db = seedDb(); dbVersion = 0; dirty = true; await seedAdmin(); await flushDb(true); return; }
+  }
+  if (!db.admins.length) { await seedAdmin(); if (USE_SB) await flushDb(); }
+}
 function save() {
+  if (USE_SB) { dirty = true; return; }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmp = DB_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
   fs.renameSync(tmp, DB_FILE);
+}
+async function flushDb(insert) {
+  if (!USE_SB || !dirty) return;
+  dirty = false;
+  if (insert) { await sb('POST', '', { id: 1, data: db, version: 1 }, { Prefer: 'resolution=ignore-duplicates' }); dbVersion = 1; return; }
+  const rows = await sb('PATCH', `?id=eq.1&version=eq.${dbVersion}`, { data: db, version: dbVersion + 1 }, { Prefer: 'return=representation' });
+  if (!rows.length) throw Object.assign(new Error('conflict'), { conflict: true });
+  dbVersion++;
 }
 
 /* ---------- admin account ---------- */
@@ -66,10 +101,11 @@ function checkPw(pw, rec) {
   const e = Buffer.from(rec.hash);
   return h.length === e.length && crypto.timingSafeEqual(h, e);
 }
-if (!db.admins.length) {
+async function seedAdmin() {
   const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(6).toString('base64url');
   db.admins.push({ username: 'admin', ...hashPw(pw) });
-  save();
+  dirty = true;
+  if (!USE_SB) save();
   console.log('\n  First run: admin account created');
   console.log('  Username: admin');
   console.log('  Password: ' + pw + '   (change it in Settings after logging in)\n');
@@ -194,33 +230,26 @@ function publicView(b) {
 }
 const adminView = (b) => ({ ...b, totals: invoiceTotals(b.invoice) });
 
-/* ---------- realtime ---------- */
-const trackClients = new Map();
-const adminClients = new Set();
-function sse(res) {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-  res.write('retry: 3000\n\n');
-}
-function emitBooking(b) {
-  const set = trackClients.get(b.ref);
-  if (set) for (const r of set) r.write('data: update\n\n');
-  for (const r of adminClients) r.write('data: update\n\n');
-}
-setInterval(() => {
-  for (const set of trackClients.values()) for (const r of set) r.write(': ping\n\n');
-  for (const r of adminClients) r.write(': ping\n\n');
-}, 25000).unref();
-
+/* ---------- realtime (clients poll; nothing to push) ---------- */
+const emitBooking = () => {};
 /* ---------- sessions / rate limiting ---------- */
-const sessions = new Map();
 const SESSION_MS = 8 * 3600 * 1000;
+const SECRET = process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || crypto.randomBytes(32).toString('hex');
+const sign = (v) => crypto.createHmac('sha256', SECRET).update(v).digest('base64url');
+function makeSession(user) {
+  const v = Buffer.from(JSON.stringify({ u: user, e: Date.now() + SESSION_MS })).toString('base64url');
+  return v + '.' + sign(v);
+}
 function getSession(req) {
-  const m = /(?:^|;\s*)cgr_sid=([a-f0-9]+)/.exec(req.headers.cookie || '');
+  const m = /(?:^|;\s*)cgr_sid=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)/.exec(req.headers.cookie || '');
   if (!m) return null;
-  const s = sessions.get(m[1]);
-  if (!s || Date.now() - s.last > SESSION_MS) { sessions.delete(m[1]); return null; }
-  s.last = Date.now();
-  return { id: m[1], ...s };
+  const good = Buffer.from(sign(m[1])), got = Buffer.from(m[2]);
+  if (good.length !== got.length || !crypto.timingSafeEqual(good, got)) return null;
+  try {
+    const s = JSON.parse(Buffer.from(m[1], 'base64url').toString());
+    if (s.e < Date.now() || !db.admins.some((a) => a.username === s.u)) return null;
+    return { user: s.u };
+  } catch { return null; }
 }
 const hits = new Map();
 function limited(key, max, windowMs) {
@@ -240,6 +269,12 @@ const send = (res, code, body, headers = {}) => {
 };
 const fail = (res, code, msg) => send(res, code, { error: msg });
 function readBody(req) {
+  if (req.rawBody !== undefined) {
+    return new Promise((resolve, reject) => {
+      if (req.method === 'GET' || req.method === 'HEAD') return resolve({});
+      try { resolve(req.rawBody ? JSON.parse(req.rawBody) : {}); } catch { reject(new Error('Bad JSON')); }
+    });
+  }
   return new Promise((resolve, reject) => {
     if (req.method === 'GET' || req.method === 'HEAD') return resolve({});
     if (!/application\/json/.test(req.headers['content-type'] || '')) return reject(new Error('Bad content type'));
@@ -341,13 +376,6 @@ async function handle(req, res) {
     const b = db.bookings.find((x) => x.ref === t[1].toUpperCase());
     if (!b) return fail(res, 404, 'We could not find that reference number.');
     if (!t[3] && m === 'GET') return send(res, 200, publicView(b));
-    if (t[3] === 'stream') {
-      sse(res);
-      if (!trackClients.has(b.ref)) trackClients.set(b.ref, new Set());
-      trackClients.get(b.ref).add(res);
-      req.on('close', () => trackClients.get(b.ref)?.delete(res));
-      return;
-    }
     if (t[3] === 'cancel' && m === 'POST') {
       if (!['pending', 'approved', 'reschedule'].includes(b.status)) return fail(res, 409, 'Please call us to cancel this booking.');
       b.status = 'cancelled'; addHistory(b, 'Cancelled by customer', 'customer'); save(); emitBooking(b);
@@ -367,9 +395,7 @@ async function handle(req, res) {
     if (limited('login:' + ip, 8, 900000)) return fail(res, 429, 'Too many attempts. Try again in 15 minutes.');
     const a = db.admins.find((x) => x.username === clean(body.username, 40).toLowerCase());
     if (!a || !checkPw(String(body.password || ''), a)) return fail(res, 401, 'Wrong username or password.');
-    const sid = crypto.randomBytes(24).toString('hex');
-    sessions.set(sid, { user: a.username, last: Date.now() });
-    return send(res, 200, { ok: true }, { 'Set-Cookie': `cgr_sid=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800` });
+    return send(res, 200, { ok: true }, { 'Set-Cookie': `cgr_sid=${makeSession(a.username)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800` });
   }
   if (!p.startsWith('/api/admin/')) return fail(res, 404, 'Not found');
   const sess = getSession(req);
@@ -378,13 +404,7 @@ async function handle(req, res) {
   const who = sess.user;
 
   if (p === '/api/admin/logout' && m === 'POST') {
-    sessions.delete(sess.id);
-    return send(res, 200, { ok: true }, { 'Set-Cookie': 'cgr_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
-  }
-  if (p === '/api/admin/stream') {
-    sse(res); adminClients.add(res);
-    req.on('close', () => adminClients.delete(res));
-    return;
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'cgr_sid=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0' });
   }
   if (p === '/api/admin/bookings' && m === 'GET') {
     const q = (url.searchParams.get('q') || '').toLowerCase().trim();
@@ -543,6 +563,17 @@ function applyAction(b, body, who) {
   } else throw new Error('Unknown action');
 }
 
-http.createServer((req, res) => {
-  handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) fail(res, 500, 'Server error'); });
-}).listen(PORT, () => console.log(`CGR booking running on http://localhost:${PORT}`));
+async function run(req, res) {
+  if (req.url.startsWith('/api/')) await loadDb();
+  await handle(req, res);
+  await flushDb();
+}
+module.exports = { run };
+
+if (require.main === module) {
+  loadDb().then(() => {
+    http.createServer((req, res) => {
+      run(req, res).catch((e) => { console.error(e); if (!res.headersSent) fail(res, 500, 'Server error'); });
+    }).listen(PORT, () => console.log(`CGR booking running on http://localhost:${PORT}`));
+  });
+}

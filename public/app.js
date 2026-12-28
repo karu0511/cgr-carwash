@@ -249,9 +249,8 @@ async function pageTrack(ref, isNew) {
     app.innerHTML = `<div class="narrow card center" style="margin:0 auto"><h2>Not found</h2><p class="muted">${esc(ex.message)}</p><p class="muted small">Check the reference number. It looks like CGR-250112-7K4P.</p><a class="btn" href="/track" data-link>Try again</a></div>`;
     return;
   }
-  const es = new EventSource(`/api/track/${encodeURIComponent(ref)}/stream`);
-  es.onmessage = () => load().catch(() => {});
-  stream = es;
+  const t = setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 15000);
+  stream = { close: () => clearInterval(t) };
 }
 
 /* ---------- router ---------- */

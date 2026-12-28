@@ -50,11 +50,13 @@ function renderLogin(msg = '') {
 }
 function connect() {
   if (ES) ES.close();
-  ES = new EventSource('/api/admin/stream');
-  ES.onmessage = async () => {
+  const t = setInterval(async () => {
+    if (document.hidden) return;
+    const before = JSON.stringify(COUNTS);
     await refreshCounts();
-    if (!/^#\/(walkin|settings|services|reports)/.test(location.hash) && !dlg.open) route(true);
-  };
+    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|reports)/.test(location.hash) && !dlg.open) route(true);
+  }, 20000);
+  ES = { close: () => clearInterval(t) };
 }
 async function refreshCounts() {
   try { const r = await api('/admin/bookings?status=none'); const old = COUNTS.pending; COUNTS = r.counts; renderCounts(old); } catch { /* ignore */ }

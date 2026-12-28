@@ -1,0 +1,548 @@
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const PUBLIC = path.join(__dirname, 'public');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+/* ---------- seed data ---------- */
+const SIZES = [
+  { id: 'S', label: 'Small', hint: 'Hatchback / sedan' },
+  { id: 'M', label: 'Medium', hint: 'Crossover / compact SUV' },
+  { id: 'L', label: 'Large', hint: 'SUV / MPV / pickup' },
+  { id: 'XL', label: 'Extra Large', hint: 'Van / large pickup' },
+];
+const sz = (s, m, l, x) => ({ S: s, M: m, L: l, XL: x });
+const SEED_SERVICES = [
+  { id: 'ceramic', group: 'Coating', name: 'Ceramic Coating', tagline: '2-Layer Pro-Grade SiO₂', warranty: '2 Years', hours: 8, prices: sz(9500, 11500, 13500, 15500), includes: [] },
+  { id: 'graphene', group: 'Coating', name: 'Graphene Coating', tagline: '2-Layer Graphene-Ceramic Hybrid', warranty: '3 Years', hours: 8, prices: sz(11500, 13500, 15500, 18000), includes: [] },
+  { id: 'exterior', group: 'Detailing', name: 'Exterior Detailing', tagline: 'Full paint correction and seal', hours: 6, prices: sz(3800, 4100, 4400, 4800), includes: ['Double Shampoo', 'Tire and mags cleaning', 'Acid rain removal on glass and paint', 'Light Interior detailing', 'Tire Black', 'Vacuum', 'Armor all', '3 Step polish Paint Correction', 'Graphene seal', 'Asphalt removal'] },
+  { id: 'interior', group: 'Detailing', name: 'Interior Detailing', tagline: 'Deep cleaning', hours: 5, prices: sz(3700, 4000, 4500, 5100), includes: ['Deep Interior Detail', 'Fabric Upholstery Deep Clean', 'Premium Leather Care', 'Ceiling Deep Cleaning', 'Detailed Surface Clean', 'Fog-to-Zero Disinfection', 'BONUS: Includes a Free Exterior Carwash'] },
+  { id: 'polish', group: 'Detailing', name: 'One Step Polish', tagline: 'Paint enhancement', hours: 3, prices: sz(2000, 2400, 2700, 3100), includes: ['Paint enhancement', 'Double Shampoo', 'Light Interior detailing', 'Tire Black', 'Vacuum', 'Armor all', 'Graphene seal', 'Asphalt removal'] },
+  { id: 'signature', group: 'Wash', name: 'Signature Wash', tagline: 'Our complete wash', hours: 2, prices: sz(650, 750, 850, 1000), includes: ['Carwash', 'Vacuum', 'Light interior detail', 'Tireblack', 'Wax', 'Mags and tire cleaning', 'Fog to zero disinfection', 'Asphalt removal', 'Acid rain removal on glass', 'Dirt stuck on paint removal'] },
+  { id: 'engine', group: 'Wash', name: 'Engine Wash', tagline: 'Engine bay clean', hours: 1, prices: sz(400, 550, 650, 750), includes: ['Free carwash', 'Engine deep cleaning', 'Tire Black', 'Vacuum', 'Armor all'] },
+  { id: 'headlight', group: 'Add-on', name: 'Headlight Restoration', tagline: 'Clear, bright lenses', hours: 1, prices: sz(700, 700, 700, 700), priceNote: '₱700–800 depending on condition', includes: [] },
+];
+const DEFAULT_HOURS = {};
+for (let d = 0; d < 7; d++) DEFAULT_HOURS[d] = { open: '08:00', close: '18:00', closed: false };
+
+function seedDb() {
+  return {
+    settings: {
+      business: { name: 'CGR Carwash & Autodetailing', phone: '', address: '', facebook: '' },
+      timezone: 'Asia/Manila',
+      hours: DEFAULT_HOURS,
+      bays: 2,
+      slotMinutes: 60,
+      blackout: [],
+      vatPercent: 0,
+      homeServiceNote: 'Home service fee depends on distance. Our staff will quote it during the verification call.',
+    },
+    services: SEED_SERVICES,
+    bookings: [],
+    admins: [],
+  };
+}
+
+let db;
+try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch { db = seedDb(); }
+function save() {
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
+  fs.renameSync(tmp, DB_FILE);
+}
+
+/* ---------- admin account ---------- */
+function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) {
+  return { salt, hash: crypto.scryptSync(pw, salt, 64).toString('hex') };
+}
+function checkPw(pw, rec) {
+  const h = Buffer.from(crypto.scryptSync(pw, rec.salt, 64).toString('hex'));
+  const e = Buffer.from(rec.hash);
+  return h.length === e.length && crypto.timingSafeEqual(h, e);
+}
+if (!db.admins.length) {
+  const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(6).toString('base64url');
+  db.admins.push({ username: 'admin', ...hashPw(pw) });
+  save();
+  console.log('\n  First run: admin account created');
+  console.log('  Username: admin');
+  console.log('  Password: ' + pw + '   (change it in Settings after logging in)\n');
+}
+
+/* ---------- helpers ---------- */
+const STATUSES = ['pending', 'approved', 'confirmed', 'in_service', 'ready', 'completed', 'reschedule', 'declined', 'cancelled'];
+const ACTIVE = ['pending', 'approved', 'confirmed', 'in_service', 'ready', 'reschedule'];
+const PUBLIC_TEXT = {
+  pending: 'Waiting for our team to review your request.',
+  approved: 'Approved. Our staff will call you to verify details and payment.',
+  confirmed: 'Confirmed. We will see you on your scheduled date.',
+  in_service: 'Your vehicle is being serviced.',
+  ready: 'Your vehicle is ready for pickup.',
+  completed: 'Completed. Thank you for choosing CGR!',
+  reschedule: 'We suggest a different time. Please review below.',
+  declined: 'Sorry, we could not accommodate this request.',
+  cancelled: 'This booking was cancelled.',
+};
+const nowIso = () => new Date().toISOString();
+const tzNow = () => {
+  const p = new Date().toLocaleString('sv-SE', { timeZone: db.settings.timezone }).split(' ');
+  return { date: p[0], time: p[1].slice(0, 5) };
+};
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const fromMin = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const dow = (date) => new Date(date + 'T12:00:00Z').getUTCDay();
+const money = (n) => Math.round(Number(n) * 100) / 100;
+const clean = (s, n = 200) => String(s == null ? '' : s).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+
+function makeRef() {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const d = tzNow().date.slice(2).replace(/-/g, '');
+  for (;;) {
+    let s = '';
+    for (const b of crypto.randomBytes(4)) s += A[b % A.length];
+    const ref = `CGR-${d}-${s}`;
+    if (!db.bookings.some((b) => b.ref === ref)) return ref;
+  }
+}
+
+function findService(id) { return db.services.find((s) => s.id === id); }
+function priceFor(svc, size) { return svc.prices[size] != null ? svc.prices[size] : 0; }
+
+function invoiceTotals(inv) {
+  const subtotal = money(inv.lines.reduce((a, l) => a + l.qty * l.price, 0));
+  const d = inv.discount || { type: 'amount', value: 0 };
+  let discount = d.type === 'percent' ? subtotal * (Number(d.value) / 100) : Number(d.value) || 0;
+  discount = money(Math.min(Math.max(discount, 0), subtotal));
+  const taxable = subtotal - discount;
+  const vat = money(taxable * ((inv.vatPercent || 0) / 100));
+  const total = money(taxable + vat);
+  const paid = money((inv.payments || []).reduce((a, p) => a + p.amount, 0));
+  const balance = money(total - paid);
+  const payStatus = total > 0 && balance <= 0 ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
+  return { subtotal, discount, vat, total, paid, balance, payStatus };
+}
+
+function sanitizeLines(lines) {
+  if (!Array.isArray(lines)) return [];
+  return lines.slice(0, 60).map((l) => ({
+    desc: clean(l.desc, 120),
+    qty: Math.max(0, Math.min(999, Number(l.qty) || 1)),
+    price: money(Math.max(-1e7, Math.min(1e7, Number(l.price) || 0))),
+    kind: l.kind === 'service' ? 'service' : 'custom',
+  })).filter((l) => l.desc);
+}
+
+function addHistory(b, text, by) {
+  b.history.push({ at: nowIso(), status: b.status, text, by: by || 'system' });
+  b.updatedAt = nowIso();
+}
+
+/* ---------- availability ---------- */
+function daySlots(date, durationHours, ignoreRef) {
+  const s = db.settings;
+  const h = s.hours[dow(date)];
+  if (!h || h.closed || s.blackout.includes(date)) return [];
+  const open = toMin(h.open), close = toMin(h.close), step = s.slotMinutes;
+  const dayLen = close - open;
+  const need = Math.min(Math.max(durationHours, 1) * 60, dayLen);
+  const usage = {};
+  for (const b of db.bookings) {
+    if (b.date !== date || !ACTIVE.includes(b.status) || b.ref === ignoreRef) continue;
+    const start = toMin(b.time);
+    const len = Math.min(b.durationHours * 60, close - start);
+    for (let t = start; t < start + len; t += step) usage[t] = (usage[t] || 0) + 1;
+  }
+  const now = tzNow();
+  const out = [];
+  for (let t = open; t + need <= close; t += step) {
+    let free = true;
+    for (let u = t; u < t + need; u += step) if ((usage[u] || 0) >= s.bays) { free = false; break; }
+    const past = date < now.date || (date === now.date && t < toMin(now.time) + 60);
+    out.push({ time: fromMin(t), free: free && !past });
+  }
+  return out;
+}
+
+/* ---------- views ---------- */
+function publicView(b) {
+  const totals = invoiceTotals(b.invoice);
+  const finalStates = ['confirmed', 'in_service', 'ready', 'completed'];
+  const view = {
+    ref: b.ref, status: b.status, statusText: PUBLIC_TEXT[b.status], publicNote: b.publicNote || '',
+    firstName: b.name.split(' ')[0], vehicle: b.vehicle, size: b.size, homeService: b.homeService,
+    date: b.date, time: b.time, durationHours: b.durationHours,
+    proposed: b.status === 'reschedule' ? b.proposed : null,
+    createdAt: b.createdAt, updatedAt: b.updatedAt,
+    timeline: b.history.filter((h) => h.public !== false).map((h) => ({ at: h.at, status: h.status })),
+    invoiceVisible: b.invoice.visible,
+  };
+  if (b.invoice.visible) {
+    view.invoice = {
+      number: 'INV-' + b.ref, lines: b.invoice.lines, discount: b.invoice.discount, vatPercent: b.invoice.vatPercent,
+      payments: b.invoice.payments.map((p) => ({ amount: p.amount, method: p.method, date: p.date })),
+      notes: b.invoice.notes, edited: b.invoice.edited, totals,
+      stage: totals.payStatus === 'paid' ? 'receipt' : finalStates.includes(b.status) ? 'invoice' : 'estimate',
+    };
+  }
+  return view;
+}
+const adminView = (b) => ({ ...b, totals: invoiceTotals(b.invoice) });
+
+/* ---------- realtime ---------- */
+const trackClients = new Map();
+const adminClients = new Set();
+function sse(res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.write('retry: 3000\n\n');
+}
+function emitBooking(b) {
+  const set = trackClients.get(b.ref);
+  if (set) for (const r of set) r.write('data: update\n\n');
+  for (const r of adminClients) r.write('data: update\n\n');
+}
+setInterval(() => {
+  for (const set of trackClients.values()) for (const r of set) r.write(': ping\n\n');
+  for (const r of adminClients) r.write(': ping\n\n');
+}, 25000).unref();
+
+/* ---------- sessions / rate limiting ---------- */
+const sessions = new Map();
+const SESSION_MS = 8 * 3600 * 1000;
+function getSession(req) {
+  const m = /(?:^|;\s*)cgr_sid=([a-f0-9]+)/.exec(req.headers.cookie || '');
+  if (!m) return null;
+  const s = sessions.get(m[1]);
+  if (!s || Date.now() - s.last > SESSION_MS) { sessions.delete(m[1]); return null; }
+  s.last = Date.now();
+  return { id: m[1], ...s };
+}
+const hits = new Map();
+function limited(key, max, windowMs) {
+  const now = Date.now();
+  const arr = (hits.get(key) || []).filter((t) => now - t < windowMs);
+  arr.push(now);
+  hits.set(key, arr);
+  return arr.length > max;
+}
+setInterval(() => { const n = Date.now(); for (const [k, v] of hits) if (!v.some((t) => n - t < 3600000)) hits.delete(k); }, 600000).unref();
+
+/* ---------- http plumbing ---------- */
+const send = (res, code, body, headers = {}) => {
+  const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
+  res.writeHead(code, { 'Content-Type': isJson ? 'application/json' : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(isJson ? JSON.stringify(body) : body);
+};
+const fail = (res, code, msg) => send(res, code, { error: msg });
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    if (req.method === 'GET' || req.method === 'HEAD') return resolve({});
+    if (!/application\/json/.test(req.headers['content-type'] || '')) return reject(new Error('Bad content type'));
+    let s = '';
+    req.on('data', (c) => { s += c; if (s.length > 100000) { reject(new Error('Too large')); req.destroy(); } });
+    req.on('end', () => { try { resolve(s ? JSON.parse(s) : {}); } catch { reject(new Error('Bad JSON')); } });
+  });
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+function serveStatic(req, res, pathname) {
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  if (rel === '/admin') rel = '/admin.html';
+  if (!path.extname(rel)) rel = '/index.html'; // SPA routes: /book /track /services ...
+  const file = path.join(PUBLIC, path.normalize(rel));
+  if (!file.startsWith(PUBLIC)) return fail(res, 403, 'Forbidden');
+  fs.readFile(file, (err, data) => {
+    if (err) return fail(res, 404, 'Not found');
+    const ext = path.extname(file);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.png' ? 'public, max-age=86400' : 'no-cache' });
+    res.end(data);
+  });
+}
+
+/* ---------- booking creation ---------- */
+function buildBooking(inp, byAdmin) {
+  const size = SIZES.find((s) => s.id === inp.size) ? inp.size : null;
+  if (!size) throw new Error('Choose a vehicle size.');
+  const ids = Array.isArray(inp.serviceIds) ? [...new Set(inp.serviceIds)] : [];
+  const svcs = ids.map(findService).filter(Boolean);
+  if (!svcs.length) throw new Error('Choose at least one service.');
+  const name = clean(inp.name, 80), phone = clean(inp.phone, 30);
+  if (name.length < 2) throw new Error('Please enter your name.');
+  if (phone.replace(/\D/g, '').length < 7) throw new Error('Please enter a valid phone number.');
+  const date = clean(inp.date, 10), time = clean(inp.time, 5);
+  if (!/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d\d:\d\d$/.test(time)) throw new Error('Choose a date and time.');
+  const hours = svcs.reduce((a, s) => a + s.hours, 0);
+  if (!byAdmin) {
+    const slot = daySlots(date, hours).find((s) => s.time === time);
+    if (!slot || !slot.free) throw new Error('That time is no longer available. Please pick another.');
+  }
+  const homeService = !!inp.homeService;
+  const lines = svcs.map((s) => ({ desc: `${s.name} (${size})`, qty: 1, price: priceFor(s, size), kind: 'service' }));
+  if (homeService) lines.push({ desc: 'Home service fee (to be quoted by staff)', qty: 1, price: 0, kind: 'custom' });
+  return {
+    ref: makeRef(), status: 'pending', createdAt: nowIso(), updatedAt: nowIso(),
+    name, phone, email: clean(inp.email, 100),
+    vehicle: { make: clean(inp.make, 60), plate: clean(inp.plate, 15).toUpperCase() },
+    size, serviceIds: svcs.map((s) => s.id), durationHours: hours,
+    date, time, homeService, address: homeService ? clean(inp.address, 200) : '',
+    customerNote: clean(inp.notes, 500), adminNote: '', publicNote: '', proposed: null,
+    checklist: { called: false, details: false, payment: false }, contactLog: [], history: [],
+    invoice: { lines, discount: { type: 'amount', value: 0 }, vatPercent: db.settings.vatPercent || 0, payments: [], visible: true, notes: '', edited: false },
+  };
+}
+
+/* ---------- routes ---------- */
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  const ip = req.socket.remoteAddress;
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'");
+
+  if (!p.startsWith('/api/')) return serveStatic(req, res, p);
+
+  let body;
+  try { body = await readBody(req); } catch (e) { return fail(res, 400, e.message); }
+  const m = req.method;
+
+  /* --- public --- */
+  if (p === '/api/config' && m === 'GET') {
+    return send(res, 200, {
+      business: db.settings.business, timezone: db.settings.timezone, hours: db.settings.hours, sizes: SIZES,
+      services: db.services.filter((s) => !s.disabled), homeServiceNote: db.settings.homeServiceNote,
+    });
+  }
+  if (p === '/api/slots' && m === 'GET') {
+    const date = url.searchParams.get('date') || '';
+    if (!/^\d{4}-\d\d-\d\d$/.test(date)) return fail(res, 400, 'Bad date');
+    const ids = (url.searchParams.get('services') || '').split(',');
+    const hours = ids.map(findService).filter(Boolean).reduce((a, s) => a + s.hours, 0) || 1;
+    return send(res, 200, { slots: daySlots(date, hours), hours });
+  }
+  if (p === '/api/bookings' && m === 'POST') {
+    if (limited('book:' + ip, 10, 3600000)) return fail(res, 429, 'Too many requests. Please try again later.');
+    try {
+      const b = buildBooking(body, false);
+      addHistory(b, 'Booking submitted', 'customer');
+      db.bookings.push(b); save(); emitBooking(b);
+      return send(res, 201, { ref: b.ref });
+    } catch (e) { return fail(res, 400, e.message); }
+  }
+  let t = /^\/api\/track\/([A-Z0-9-]+)(\/(cancel|accept|stream))?$/i.exec(p);
+  if (t) {
+    if (limited('track:' + ip, 60, 60000)) return fail(res, 429, 'Too many lookups. Please wait a minute.');
+    const b = db.bookings.find((x) => x.ref === t[1].toUpperCase());
+    if (!b) return fail(res, 404, 'We could not find that reference number.');
+    if (!t[3] && m === 'GET') return send(res, 200, publicView(b));
+    if (t[3] === 'stream') {
+      sse(res);
+      if (!trackClients.has(b.ref)) trackClients.set(b.ref, new Set());
+      trackClients.get(b.ref).add(res);
+      req.on('close', () => trackClients.get(b.ref)?.delete(res));
+      return;
+    }
+    if (t[3] === 'cancel' && m === 'POST') {
+      if (!['pending', 'approved', 'reschedule'].includes(b.status)) return fail(res, 409, 'Please call us to cancel this booking.');
+      b.status = 'cancelled'; addHistory(b, 'Cancelled by customer', 'customer'); save(); emitBooking(b);
+      return send(res, 200, publicView(b));
+    }
+    if (t[3] === 'accept' && m === 'POST') {
+      if (b.status !== 'reschedule' || !b.proposed) return fail(res, 409, 'No proposed time to accept.');
+      b.date = b.proposed.date; b.time = b.proposed.time; b.proposed = null; b.status = 'approved';
+      addHistory(b, 'Customer accepted new time', 'customer'); save(); emitBooking(b);
+      return send(res, 200, publicView(b));
+    }
+    return fail(res, 405, 'Method not allowed');
+  }
+
+  /* --- admin auth --- */
+  if (p === '/api/admin/login' && m === 'POST') {
+    if (limited('login:' + ip, 8, 900000)) return fail(res, 429, 'Too many attempts. Try again in 15 minutes.');
+    const a = db.admins.find((x) => x.username === clean(body.username, 40).toLowerCase());
+    if (!a || !checkPw(String(body.password || ''), a)) return fail(res, 401, 'Wrong username or password.');
+    const sid = crypto.randomBytes(24).toString('hex');
+    sessions.set(sid, { user: a.username, last: Date.now() });
+    return send(res, 200, { ok: true }, { 'Set-Cookie': `cgr_sid=${sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800` });
+  }
+  if (!p.startsWith('/api/admin/')) return fail(res, 404, 'Not found');
+  const sess = getSession(req);
+  if (p === '/api/admin/me') return sess ? send(res, 200, { user: sess.user }) : fail(res, 401, 'Not logged in');
+  if (!sess) return fail(res, 401, 'Not logged in');
+  const who = sess.user;
+
+  if (p === '/api/admin/logout' && m === 'POST') {
+    sessions.delete(sess.id);
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'cgr_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+  }
+  if (p === '/api/admin/stream') {
+    sse(res); adminClients.add(res);
+    req.on('close', () => adminClients.delete(res));
+    return;
+  }
+  if (p === '/api/admin/bookings' && m === 'GET') {
+    const q = (url.searchParams.get('q') || '').toLowerCase().trim();
+    const status = url.searchParams.get('status') || '';
+    const date = url.searchParams.get('date') || '';
+    const filter = url.searchParams.get('filter') || '';
+    const today = tzNow().date;
+    let list = db.bookings.filter((b) => {
+      if (status && b.status !== status) return false;
+      if (date && b.date !== date) return false;
+      if (filter === 'today' && (b.date !== today || !ACTIVE.includes(b.status))) return false;
+      if (filter === 'upcoming' && (b.date < today || !ACTIVE.includes(b.status))) return false;
+      if (filter === 'callpending' && !(b.status === 'approved')) return false;
+      if (q && !(b.ref.toLowerCase().includes(q) || b.name.toLowerCase().includes(q) || b.phone.replace(/\D/g, '').includes(q.replace(/\D/g, '') || '\u0000') || b.vehicle.plate.toLowerCase().includes(q))) return false;
+      return true;
+    });
+    list.sort((a, b) => (filter === 'upcoming' || filter === 'today') ? (a.date + a.time).localeCompare(b.date + b.time) : b.createdAt.localeCompare(a.createdAt));
+    const counts = { pending: 0, approved: 0 };
+    for (const b of db.bookings) if (counts[b.status] != null) counts[b.status]++;
+    return send(res, 200, { bookings: list.slice(0, 300).map(adminView), counts, today });
+  }
+  if (p === '/api/admin/bookings' && m === 'POST') {
+    try {
+      const b = buildBooking(body, true);
+      b.status = STATUSES.includes(body.status) ? body.status : 'confirmed';
+      addHistory(b, 'Created by staff (walk-in/phone)', who);
+      db.bookings.push(b); save(); emitBooking(b);
+      return send(res, 201, adminView(b));
+    } catch (e) { return fail(res, 400, e.message); }
+  }
+  t = /^\/api\/admin\/bookings\/([A-Z0-9-]+)$/i.exec(p);
+  if (t) {
+    const b = db.bookings.find((x) => x.ref === t[1].toUpperCase());
+    if (!b) return fail(res, 404, 'Not found');
+    if (m === 'GET') return send(res, 200, adminView(b));
+    if (m === 'PATCH') {
+      try { applyAction(b, body, who); } catch (e) { return fail(res, 400, e.message); }
+      save(); emitBooking(b);
+      return send(res, 200, adminView(b));
+    }
+  }
+  if (p === '/api/admin/services' && m === 'GET') return send(res, 200, { services: db.services, sizes: SIZES });
+  if (p === '/api/admin/services' && m === 'PUT') {
+    if (!Array.isArray(body.services)) return fail(res, 400, 'Bad data');
+    for (const ns of body.services) {
+      const s = findService(ns.id);
+      if (!s) continue;
+      s.disabled = !!ns.disabled;
+      s.name = clean(ns.name, 80) || s.name;
+      for (const k of Object.keys(s.prices)) if (ns.prices && Number(ns.prices[k]) >= 0) s.prices[k] = Number(ns.prices[k]);
+      if (ns.hours > 0) s.hours = Number(ns.hours);
+    }
+    save();
+    return send(res, 200, { services: db.services });
+  }
+  if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, { settings: db.settings });
+  if (p === '/api/admin/settings' && m === 'PUT') {
+    const s = db.settings, n = body.settings || {};
+    if (n.business) for (const k of ['name', 'phone', 'address', 'facebook']) s.business[k] = clean(n.business[k], 160);
+    if (n.hours) for (let d = 0; d < 7; d++) {
+      const h = n.hours[d];
+      if (h && /^\d\d:\d\d$/.test(h.open) && /^\d\d:\d\d$/.test(h.close) && toMin(h.open) < toMin(h.close)) s.hours[d] = { open: h.open, close: h.close, closed: !!h.closed };
+    }
+    if (n.bays >= 1) s.bays = Math.min(20, Math.floor(n.bays));
+    if (Array.isArray(n.blackout)) s.blackout = n.blackout.filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).slice(0, 400);
+    if (n.vatPercent >= 0) s.vatPercent = Math.min(100, Number(n.vatPercent));
+    if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
+    save();
+    return send(res, 200, { settings: s });
+  }
+  if (p === '/api/admin/password' && m === 'POST') {
+    const a = db.admins.find((x) => x.username === who);
+    if (!checkPw(String(body.current || ''), a)) return fail(res, 400, 'Current password is wrong.');
+    if (String(body.next || '').length < 8) return fail(res, 400, 'New password must be at least 8 characters.');
+    Object.assign(a, hashPw(body.next)); save();
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/admin/reports' && m === 'GET') {
+    const from = url.searchParams.get('from') || '0000-00-00', to = url.searchParams.get('to') || '9999-99-99';
+    const inRange = db.bookings.filter((b) => b.date >= from && b.date <= to);
+    const done = inRange.filter((b) => b.status === 'completed');
+    const sum = (arr, f) => money(arr.reduce((a, b) => a + f(invoiceTotals(b.invoice)), 0));
+    const byService = {}, byHour = {};
+    for (const b of inRange.filter((x) => !['declined', 'cancelled'].includes(x.status))) {
+      for (const id of b.serviceIds) byService[id] = (byService[id] || 0) + 1;
+      const h = b.time.slice(0, 2); byHour[h] = (byHour[h] || 0) + 1;
+    }
+    const live = inRange.filter((b) => !['declined', 'cancelled'].includes(b.status));
+    return send(res, 200, {
+      totalBookings: inRange.length, completed: done.length,
+      cancelled: inRange.filter((b) => b.status === 'cancelled').length, declined: inRange.filter((b) => b.status === 'declined').length,
+      revenueCollected: sum(inRange, (t2) => t2.paid), unpaidBalance: sum(live, (t2) => Math.max(t2.balance, 0)),
+      discounts: sum(inRange, (t2) => t2.discount),
+      byService: Object.entries(byService).map(([id, n]) => ({ name: findService(id)?.name || id, count: n })).sort((a, b) => b.count - a.count),
+      byHour: Object.entries(byHour).map(([h, n]) => ({ hour: h + ':00', count: n })).sort((a, b) => a.hour.localeCompare(b.hour)),
+    });
+  }
+  if (p === '/api/admin/export.csv' && m === 'GET') {
+    const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const rows = [['Reference', 'Status', 'Date', 'Time', 'Name', 'Phone', 'Plate', 'Size', 'Services', 'Total', 'Paid', 'Balance']];
+    for (const b of db.bookings) {
+      const t2 = invoiceTotals(b.invoice);
+      rows.push([b.ref, b.status, b.date, b.time, b.name, b.phone, b.vehicle.plate, b.size, b.serviceIds.map((i) => findService(i)?.name || i).join(' + '), t2.total, t2.paid, t2.balance]);
+    }
+    return send(res, 200, '\ufeff' + rows.map((r) => r.map(esc).join(',')).join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="cgr-bookings.csv"' });
+  }
+  return fail(res, 404, 'Not found');
+}
+
+function applyAction(b, body, who) {
+  const a = body.action;
+  if (a === 'status') {
+    if (!STATUSES.includes(body.status)) throw new Error('Bad status');
+    b.status = body.status;
+    if (typeof body.note === 'string') b.publicNote = clean(body.note, 300);
+    if (b.status !== 'reschedule') b.proposed = null;
+    addHistory(b, 'Status → ' + b.status + (b.publicNote ? ': ' + b.publicNote : ''), who);
+  } else if (a === 'propose') {
+    if (!/^\d{4}-\d\d-\d\d$/.test(body.date) || !/^\d\d:\d\d$/.test(body.time)) throw new Error('Choose date and time');
+    b.proposed = { date: body.date, time: body.time };
+    b.status = 'reschedule'; b.publicNote = clean(body.note, 300);
+    addHistory(b, `Proposed ${body.date} ${body.time}`, who);
+  } else if (a === 'schedule') {
+    if (!/^\d{4}-\d\d-\d\d$/.test(body.date) || !/^\d\d:\d\d$/.test(body.time)) throw new Error('Choose date and time');
+    b.date = body.date; b.time = body.time; b.proposed = null;
+    addHistory(b, `Rescheduled to ${body.date} ${body.time}`, who);
+  } else if (a === 'checklist') {
+    for (const k of ['called', 'details', 'payment']) if (k in body) b.checklist[k] = !!body[k];
+    b.updatedAt = nowIso();
+  } else if (a === 'log') {
+    const text = clean(body.text, 300);
+    if (!text) throw new Error('Write a note');
+    b.contactLog.push({ at: nowIso(), by: who, text });
+    b.updatedAt = nowIso();
+  } else if (a === 'note') {
+    b.adminNote = clean(body.text, 1000); b.updatedAt = nowIso();
+  } else if (a === 'invoice') {
+    const inv = b.invoice;
+    if ('lines' in body) { inv.lines = sanitizeLines(body.lines); inv.edited = true; }
+    if (body.discount) { inv.discount = { type: body.discount.type === 'percent' ? 'percent' : 'amount', value: Math.max(0, Number(body.discount.value) || 0) }; inv.edited = true; }
+    if ('vatPercent' in body) inv.vatPercent = Math.min(100, Math.max(0, Number(body.vatPercent) || 0));
+    if ('visible' in body) inv.visible = !!body.visible;
+    if ('notes' in body) inv.notes = clean(body.notes, 300);
+    b.history.push({ at: nowIso(), status: b.status, text: 'Invoice edited', by: who, public: false });
+    b.updatedAt = nowIso();
+  } else if (a === 'payment') {
+    const amount = money(Number(body.amount));
+    if (!(amount > 0)) throw new Error('Enter an amount');
+    b.invoice.payments.push({ amount, method: clean(body.method, 30) || 'Cash', date: tzNow().date, by: who });
+    b.history.push({ at: nowIso(), status: b.status, text: `Payment ₱${amount} recorded`, by: who, public: false });
+    b.updatedAt = nowIso();
+  } else if (a === 'removePayment') {
+    const i = Number(body.index);
+    if (!b.invoice.payments[i]) throw new Error('Not found');
+    b.invoice.payments.splice(i, 1); b.updatedAt = nowIso();
+  } else throw new Error('Unknown action');
+}
+
+http.createServer((req, res) => {
+  handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) fail(res, 500, 'Server error'); });
+}).listen(PORT, () => console.log(`CGR booking running on http://localhost:${PORT}`));

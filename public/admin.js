@@ -1,0 +1,385 @@
+'use strict';
+const root = $('#root');
+const dlg = $('#dlg');
+let ME = null, COUNTS = { pending: 0, approved: 0 }, ES = null, CFGA = null;
+let collapsed = localStorage.getItem('cgr_side') === '1';
+
+const PAGES = [
+  ['dashboard', 'Dashboard', '<path d="M3 12l9-8 9 8M5 10v10h14V10"/>'],
+  ['pending', 'Pending Approvals', '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'],
+  ['calendar', 'Calendar', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
+  ['bookings', 'Bookings', '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'],
+  ['walkin', 'Walk-ins', '<path d="M12 5v14M5 12h14"/>'],
+  ['services', 'Services & Prices', '<path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.500 3-6 6-10z"/>'],
+  ['reports', 'Reports', '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>'],
+  ['settings', 'Settings', '<circle cx="12" cy="12" r="3"/><path d="M19.400 15a1.700 1.700 0 0 0 .3 1.800l.1.1a2 2 0 1 1-2.800 2.800l-.1-.1a1.700 1.700 0 0 0-1.800-.3 1.700 1.700 0 0 0-1 1.500V21a2 2 0 1 1-4 0v-.1a1.700 1.700 0 0 0-1.100-1.500 1.700 1.700 0 0 0-1.800.3l-.1.1a2 2 0 1 1-2.800-2.800l.1-.1a1.700 1.700 0 0 0 .3-1.800 1.700 1.700 0 0 0-1.500-1H3a2 2 0 1 1 0-4h.1A1.700 1.700 0 0 0 4.600 9a1.700 1.700 0 0 0-.3-1.800l-.1-.1a2 2 0 1 1 2.800-2.800l.1.100a1.700 1.700 0 0 0 1.800.3H9a1.700 1.700 0 0 0 1-1.500V3a2 2 0 1 1 4 0v.1a1.700 1.700 0 0 0 1 1.500 1.700 1.700 0 0 0 1.800-.3l.1-.1a2 2 0 1 1 2.800 2.800l-.1.100a1.700 1.700 0 0 0-.3 1.800V9a1.700 1.700 0 0 0 1.500 1H21a2 2 0 1 1 0 4h-.1a1.700 1.700 0 0 0-1.500 1z"/>'],
+];
+const svg = (p) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const todayStr = () => new Date().toLocaleDateString('sv-SE', { timeZone: (CFGA && CFGA.settings.timezone) || 'Asia/Manila' });
+
+/* ---------- dialog helper ---------- */
+function ask(title, html, okLabel = 'Save') {
+  return new Promise((resolve) => {
+    dlg.innerHTML = `<form method="dialog" id="dform"><h3>${esc(title)}</h3>${html}<div class="row" style="margin-top:18px"><button type="button" class="btn" value="x" data-x>Cancel</button><button class="btn primary">${esc(okLabel)}</button></div></form>`;
+    const done = (v) => { dlg.close(); resolve(v); };
+    dlg.querySelector('[data-x]').onclick = () => done(null);
+    dlg.querySelector('#dform').onsubmit = (e) => { e.preventDefault(); const o = {}; new FormData(e.target).forEach((v, k) => { o[k] = v; }); done(o); };
+    dlg.oncancel = () => resolve(null);
+    dlg.showModal();
+  });
+}
+
+/* ---------- boot / login ---------- */
+async function boot() {
+  try { ME = (await api('/admin/me')).user; } catch { return renderLogin(); }
+  CFGA = { settings: (await api('/admin/settings')).settings };
+  renderShell();
+  connect();
+  route();
+}
+function renderLogin(msg = '') {
+  root.innerHTML = `<div class="login"><form class="card" id="lf"><img src="/img/logo-full.png" alt="CGR"><h2 class="center" style="font-size:1.2rem">Admin login</h2>
+    <label for="u">Username</label><input id="u" autocomplete="username" required autofocus>
+    <label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
+    <div class="err" id="le">${esc(msg)}</div><button class="btn primary block" style="margin-top:16px">Log in</button></form></div>`;
+  $('#lf').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api('/admin/login', { method: 'POST', body: { username: $('#u').value, password: $('#p').value } }); boot(); }
+    catch (ex) { $('#le').textContent = ex.message; }
+  };
+}
+function connect() {
+  if (ES) ES.close();
+  ES = new EventSource('/api/admin/stream');
+  ES.onmessage = async () => {
+    await refreshCounts();
+    if (!/^#\/(walkin|settings|services|reports)/.test(location.hash) && !dlg.open) route(true);
+  };
+}
+async function refreshCounts() {
+  try { const r = await api('/admin/bookings?status=none'); const old = COUNTS.pending; COUNTS = r.counts; renderCounts(old); } catch { /* ignore */ }
+}
+function renderCounts(old) {
+  $$('.count-pending').forEach((el) => { el.textContent = COUNTS.pending; el.style.display = COUNTS.pending ? '' : 'none'; });
+  const b = $('#bell .pip'); if (b) { b.textContent = COUNTS.pending; b.style.display = COUNTS.pending ? '' : 'none'; }
+  if (old != null && COUNTS.pending > old) { toast('New booking request'); try { new Audio('data:audio/wav;base64,UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YRAAAACAgICAgICAgICAgICAgIA=').play(); } catch { /* ignore */ } }
+}
+
+function renderShell() {
+  root.innerHTML = `<div class="shell ${collapsed ? 'collapsed' : ''}" id="shell">
+    <aside class="side"><div class="logo"><img src="/img/${collapsed ? 'logo-mark' : 'logo-full'}.png" alt="CGR"></div>
+      ${PAGES.map(([id, l, p]) => `<a href="#/${id}" data-p="${id}" title="${l}">${svg(p)}<span class="lbl">${l}</span>${id === 'pending' ? '<span class="count count-pending" style="display:none"></span>' : ''}</a>`).join('')}
+      <div class="spacer"></div>
+      <a href="#" id="collapse">${svg('<path d="M15 6l-6 6 6 6"/>')}<span class="lbl">Collapse</span></a>
+      <a href="/" target="_blank">${svg('<path d="M14 3h7v7M10 14L21 3M19 14v7H3V5h7"/>')}<span class="lbl">View website</span></a></aside>
+    <div><div class="top">
+      <form class="search" id="gs"><input id="gq" placeholder="Search reference, name, phone, plate" autocomplete="off"><kbd>/</kbd></form>
+      <span class="grow"></span>
+      <a class="btn primary sm" href="#/walkin">+ New Booking</a>
+      <a class="iconbtn" id="bell" href="#/pending" title="Pending approvals">${svg('<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.700 21a2 2 0 0 1-3.400 0"/>')}<span class="pip" style="display:none"></span></a>
+      <div style="position:relative"><button class="iconbtn" id="prof" aria-label="Account">${svg('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>')}</button></div>
+    </div><div class="content" id="view"></div></div>
+    <nav class="mtabs"><a href="#/pending" data-p="pending">${svg(PAGES[1][2])}Pending<span class="count count-pending" style="display:none"></span></a><a href="#/calendar" data-p="calendar">${svg(PAGES[2][2])}Calendar</a><a href="#/bookings" data-p="bookings">${svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>')}Search</a><button id="mmenu">${svg('<path d="M4 7h16M4 12h16M4 17h16"/>')}Menu</button></nav></div>`;
+  $('#collapse').onclick = (e) => { e.preventDefault(); collapsed = !collapsed; localStorage.setItem('cgr_side', collapsed ? '1' : '0'); renderShell(); route(); renderCounts(); };
+  $('#gs').onsubmit = (e) => { e.preventDefault(); const q = $('#gq').value.trim(); if (q) { location.hash = '#/bookings?q=' + encodeURIComponent(q); $('#gq').value = ''; } };
+  $('#prof').onclick = (e) => {
+    e.stopPropagation();
+    const ex = $('.pop'); if (ex) return ex.remove();
+    const d = document.createElement('div'); d.className = 'pop';
+    d.innerHTML = `<div class="muted small" style="padding:8px 12px">Signed in as <b>${esc(ME)}</b></div><a href="#/settings">Account & security</a><button id="lo">Log out</button>`;
+    e.currentTarget.parentNode.appendChild(d);
+    $('#lo').onclick = async () => { await api('/admin/logout', { method: 'POST', body: {} }); if (ES) ES.close(); ME = null; renderLogin(); };
+  };
+  $('#mmenu').onclick = async () => {
+    await ask('Menu', `<div class="stack">${PAGES.map(([id, l]) => `<a class="btn block" href="#/${id}">${l}</a>`).join('')}<a class="btn block" href="#/walkin">+ New booking</a><button type="button" class="btn block danger" id="mlo">Log out</button></div>`, 'Close');
+  };
+  renderCounts(); refreshCounts();
+}
+document.addEventListener('click', (e) => {
+  $('.pop')?.remove();
+  if (e.target.closest('#mlo')) { dlg.close(); api('/admin/logout', { method: 'POST', body: {} }).then(() => { if (ES) ES.close(); ME = null; renderLogin(); }); }
+  else if (dlg.open && e.target.closest('dialog a[href^="#/"]')) dlg.close();
+});
+document.addEventListener('keydown', (e) => {
+  if (!ME || /input|textarea|select/i.test(e.target.tagName)) return;
+  if (e.key === '/' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); $('#gq')?.focus(); }
+  else if (e.key === 'n') { location.hash = '#/walkin'; }
+  else if (e.key.toLowerCase() === 'g') {
+    const h = (ev) => { const m = { p: 'pending', c: 'calendar', b: 'bookings', d: 'dashboard', r: 'reports' }[ev.key.toLowerCase()]; if (m) location.hash = '#/' + m; document.removeEventListener('keydown', h, true); };
+    document.addEventListener('keydown', h, true); setTimeout(() => document.removeEventListener('keydown', h, true), 1500);
+  }
+});
+
+/* ---------- router ---------- */
+addEventListener('hashchange', () => route());
+let routeSeq = 0;
+async function route(silent) {
+  if (!ME) return;
+  const h = location.hash.slice(2) || 'dashboard';
+  const [pathPart, qs] = h.split('?');
+  const [page, arg] = pathPart.split('/');
+  $$('[data-p]').forEach((a) => a.classList.toggle('active', a.dataset.p === (page === 'b' ? 'bookings' : page)));
+  const view = $('#view');
+  const seq = ++routeSeq;
+  try {
+    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, services: vServices, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
+    if (seq !== routeSeq) return;
+    if (html != null) { if (silent && document.activeElement && /input|textarea|select/i.test(document.activeElement.tagName)) return; view.innerHTML = html; }
+  } catch (ex) {
+    if (ex.status === 401) { ME = null; return renderLogin('Session expired. Please log in again.'); }
+    view.innerHTML = `<div class="card"><p class="err">${esc(ex.message)}</p></div>`;
+  }
+}
+const act = async (ref, body) => { const b = await api('/admin/bookings/' + ref, { method: 'PATCH', body }); return b; };
+const svcName = (b) => b.invoice.lines.filter((l) => l.kind === 'service').map((l) => l.desc).join(' + ') || b.invoice.lines.map((l) => l.desc).join(' + ');
+
+/* ---------- list rows ---------- */
+function rowHtml(b, quick) {
+  const t = b.totals;
+  return `<div class="brow" data-open="${b.ref}"><div class="main"><div><b>${esc(b.name)}</b> ${badge(b.status)} ${b.homeService ? '<span class="tag">Home</span>' : ''} ${b.checklist.called ? '' : (b.status === 'approved' ? '<span class="tag">Call needed</span>' : '')}</div>
+    <div class="muted small">${esc(b.ref)} · ${fmtDate(b.date)} ${fmtTime(b.time)} · ${esc(svcName(b))} (${b.size})</div>
+    <div class="muted small">${esc(b.phone)}${b.vehicle.plate ? ' · ' + esc(b.vehicle.plate) : ''}${b.vehicle.make ? ' · ' + esc(b.vehicle.make) : ''} · ${peso(t.total)}${t.payStatus !== 'unpaid' ? ' · ' + t.payStatus : ''}</div></div>
+    ${quick ? `<div class="acts">${b.status === 'pending' ? `<button class="btn sm primary" data-q="approve" data-ref="${b.ref}">Approve</button><button class="btn sm" data-q="propose" data-ref="${b.ref}">Other time</button><button class="btn sm danger" data-q="decline" data-ref="${b.ref}">Decline</button>` : ''}<a class="btn sm" href="tel:${esc(b.phone)}">Call</a></div>` : ''}</div>`;
+}
+async function quickAction(k, ref) {
+  if (k === 'approve') {
+    const o = await ask('Approve ' + ref, '<label>Note to customer (optional)</label><input name="note" placeholder="e.g. Please bring your OR/CR if needed">', 'Approve');
+    if (o) { await act(ref, { action: 'status', status: 'approved', note: o.note }); toast('Approved'); }
+  } else if (k === 'decline') {
+    const o = await ask('Decline ' + ref, '<label>Reason shown to customer</label><input name="note" required>', 'Decline');
+    if (o) { await act(ref, { action: 'status', status: 'declined', note: o.note }); toast('Declined'); }
+  } else if (k === 'propose') {
+    const o = await ask('Propose another time', `<label>Date</label><input type="date" name="date" min="${todayStr()}" required><label>Time</label><input type="time" name="time" required><label>Note (optional)</label><input name="note">`, 'Send proposal');
+    if (o) { await act(ref, { action: 'propose', ...o }); toast('Proposal shown on customer page'); }
+  }
+  refreshCounts(); route();
+}
+document.addEventListener('click', (e) => {
+  const q = e.target.closest('[data-q]'); if (q) { e.stopPropagation(); quickAction(q.dataset.q, q.dataset.ref).catch((x) => toast(x.message)); return; }
+  const o = e.target.closest('[data-open]'); if (o && !e.target.closest('a,button')) location.hash = '#/b/' + o.dataset.open;
+}, true);
+
+/* ---------- pages ---------- */
+async function vDashboard() {
+  const today = todayStr();
+  const [all, tod] = await Promise.all([api('/admin/bookings'), api('/admin/bookings?filter=today')]);
+  COUNTS = all.counts; renderCounts();
+  const unpaid = all.bookings.filter((b) => ['confirmed', 'in_service', 'ready', 'completed'].includes(b.status) && b.totals.balance > 0);
+  const pend = all.bookings.filter((b) => b.status === 'pending').slice(0, 5);
+  return `<h1>Dashboard</h1><div class="stats">
+    <a class="card stat" href="#/pending"><span class="muted small">Pending approval</span><b>${all.counts.pending}</b></a>
+    <a class="card stat" href="#/bookings?filter=callpending"><span class="muted small">Need verification call</span><b>${all.counts.approved}</b></a>
+    <a class="card stat" href="#/bookings?filter=today"><span class="muted small">Today's jobs</span><b>${tod.bookings.length}</b></a>
+    <div class="card stat"><span class="muted small">Unpaid balances</span><b>${peso(unpaid.reduce((a, b) => a + b.totals.balance, 0))}</b></div></div>
+    <div class="cols"><div><h3>Pending requests</h3><div class="blist">${pend.map((b) => rowHtml(b, true)).join('') || '<div class="card muted">No pending requests 🎉</div>'}</div></div>
+    <div><h3>Today · ${fmtDate(today)}</h3><div class="blist">${tod.bookings.map((b) => rowHtml(b)).join('') || '<div class="card muted">Nothing scheduled today.</div>'}</div></div></div>`;
+}
+async function vPending() {
+  const r = await api('/admin/bookings?status=pending'); const c = await api('/admin/bookings?filter=callpending');
+  COUNTS = r.counts; renderCounts();
+  return `<h1>Pending approvals</h1><div class="blist">${r.bookings.map((b) => rowHtml(b, true)).join('') || '<div class="card muted">Nothing waiting. 🎉</div>'}</div>
+    <h3 style="margin-top:28px">Approved · call to verify</h3><div class="blist">${c.bookings.map((b) => rowHtml(b, true)).join('') || '<div class="card muted">No calls pending.</div>'}</div>`;
+}
+async function vBookings(_, q) {
+  const filter = q.get('filter') || '', status = q.get('status') || '', text = q.get('q') || '';
+  const r = await api(`/admin/bookings?filter=${filter}&status=${status}&q=${encodeURIComponent(text)}`);
+  const tabs = [['', 'All'], ['filter=today', 'Today'], ['filter=upcoming', 'Upcoming'], ['filter=callpending', 'Call pending'], ['status=pending', 'Pending'], ['status=completed', 'Completed'], ['status=cancelled', 'Cancelled']];
+  const cur = filter ? 'filter=' + filter : status ? 'status=' + status : '';
+  return `<div class="row" style="align-items:center;justify-content:space-between"><h1 style="margin:0">Bookings</h1><a class="btn sm" style="flex:0 0 auto" href="/api/admin/export.csv">Export CSV</a></div>
+    <div class="tabs">${tabs.map(([k, l]) => `<a href="#/bookings${k ? '?' + k : ''}" class="${cur === k ? 'active' : ''}">${l}</a>`).join('')}</div>
+    <form id="bq" class="row" style="margin-bottom:14px"><input name="q" placeholder="Search reference, name, phone, plate" value="${esc(text)}"></form>
+    <div class="blist">${r.bookings.map((b) => rowHtml(b)).join('') || '<div class="card muted">No bookings found.</div>'}</div>`;
+}
+document.addEventListener('submit', (e) => { if (e.target.id === 'bq') { e.preventDefault(); location.hash = '#/bookings?q=' + encodeURIComponent(new FormData(e.target).get('q')); } });
+
+let calOffset = 0;
+async function vCalendar() {
+  const r = await api('/admin/bookings');
+  const base = new Date(todayStr() + 'T12:00:00'); base.setDate(base.getDate() - base.getDay() + calOffset * 7);
+  const days = [...Array(7)].map((_, i) => { const d = new Date(base); d.setDate(d.getDate() + i); return d.toLocaleDateString('sv-SE'); });
+  const hasBlackout = (d) => CFGA.settings.blackout.includes(d);
+  const html = days.map((d) => {
+    const list = r.bookings.filter((b) => b.date === d && !['declined', 'cancelled'].includes(b.status)).sort((a, b) => a.time.localeCompare(b.time));
+    return `<div class="day ${d === todayStr() ? 'today' : ''}"><h4>${new Date(d + 'T12:00:00').toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' })}${hasBlackout(d) ? ' · closed' : ''}</h4>${list.map((b) => `<a class="chip s-${b.status}" href="#/b/${b.ref}">${fmtTime(b.time)} · ${esc(b.name)}<small>${esc(svcName(b)).slice(0, 40)}</small></a>`).join('') || '<span class="hint">—</span>'}</div>`;
+  }).join('');
+  return `<div class="row" style="align-items:center;justify-content:space-between"><h1 style="margin:0">Calendar</h1><div style="flex:0 0 auto;display:flex;gap:8px"><button class="btn sm" data-cal="-1">‹ Prev</button><button class="btn sm" data-cal="0">Today</button><button class="btn sm" data-cal="1">Next ›</button></div></div><br><div class="week">${html}</div>`;
+}
+document.addEventListener('click', (e) => { const c = e.target.closest('[data-cal]'); if (c) { calOffset = c.dataset.cal === '0' ? 0 : calOffset + +c.dataset.cal; route(); } });
+
+/* ---------- new booking ---------- */
+async function vWalkin() {
+  const { services, sizes } = await api('/admin/services');
+  const st = { size: 'S' };
+  setTimeout(() => {
+    const f = $('#wf'); if (!f) return;
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(f);
+      const body = Object.fromEntries(fd.entries());
+      body.serviceIds = fd.getAll('svc'); body.homeService = !!fd.get('homeService');
+      try { const b = await api('/admin/bookings', { method: 'POST', body }); location.hash = '#/b/' + b.ref; toast('Created ' + b.ref); } catch (ex) { $('#we').textContent = ex.message; }
+    };
+  });
+  return `<h1>New booking</h1><p class="muted">For walk-ins and phone bookings. Capacity limits are not enforced for staff.</p>
+    <form id="wf" class="card" style="max-width:720px"><div class="row"><div><label>Name</label><input name="name" required></div><div><label>Phone</label><input name="phone" type="tel" required></div></div>
+    <div class="row"><div><label>Car make &amp; model</label><input name="make"></div><div><label>Plate</label><input name="plate"></div></div>
+    <label>Vehicle size</label><select name="size">${sizes.map((z) => `<option value="${z.id}">${z.id} · ${z.label} (${esc(z.hint)})</option>`).join('')}</select>
+    <label>Services</label>${services.map((s) => `<label class="chk"><input type="checkbox" name="svc" value="${s.id}"> ${esc(s.name)}</label>`).join('')}
+    <div class="row"><div><label>Date</label><input type="date" name="date" value="${todayStr()}" required></div><div><label>Time</label><input type="time" name="time" value="09:00" required></div><div><label>Status</label><select name="status"><option value="confirmed">Confirmed</option><option value="approved">Approved</option><option value="pending">Pending</option><option value="in_service">In service</option></select></div></div>
+    <label class="chk"><input type="checkbox" name="homeService"> Home service</label><label>Address (home service)</label><input name="address">
+    <label>Notes</label><textarea name="notes"></textarea><div class="err" id="we"></div><button class="btn primary" style="margin-top:14px">Create booking</button></form>`;
+}
+
+/* ---------- booking detail ---------- */
+const TEMPLATES = {
+  approved: (b) => `CGR Carwash: Your booking ${b.ref} is APPROVED. Our staff will call you shortly to verify details and payment. Track: ${location.origin}/track/${b.ref}`,
+  confirmed: (b) => `CGR Carwash: Booking ${b.ref} is CONFIRMED for ${fmtDate(b.date)} ${fmtTime(b.time)}. See you!`,
+  reschedule: (b) => `CGR Carwash: We can't do ${b.ref} at that time. Please check suggested time: ${location.origin}/track/${b.ref}`,
+  declined: (b) => `CGR Carwash: Sorry, we cannot accommodate booking ${b.ref}. Please call us to rebook.`,
+  ready: (b) => `CGR Carwash: Your vehicle for ${b.ref} is ready for pickup.`,
+};
+let INV = null;
+function calcTotals(inv) {
+  const sub = inv.lines.reduce((a, l) => a + l.qty * l.price, 0);
+  let d = inv.discount.type === 'percent' ? sub * inv.discount.value / 100 : +inv.discount.value || 0;
+  d = Math.min(Math.max(d, 0), sub);
+  const vat = (sub - d) * (inv.vatPercent || 0) / 100;
+  return { sub, d, vat, total: sub - d + vat };
+}
+function invEditor() {
+  const t = calcTotals(INV);
+  return `<div id="inv">${INV.lines.map((l, i) => `<div class="inv-line"><input data-l="${i}" data-k="desc" value="${esc(l.desc)}" aria-label="Description"><input data-l="${i}" data-k="qty" type="number" min="0" step="1" value="${l.qty}" aria-label="Qty"><input data-l="${i}" data-k="price" type="number" step="0.01" value="${l.price}" aria-label="Price"><button class="btn sm" data-rl="${i}" aria-label="Remove">✕</button></div>`).join('')}
+    <button class="btn sm" data-addline>+ Add line</button>
+    <div class="row" style="margin-top:12px"><div><label>Discount</label><div class="row" style="flex-wrap:nowrap"><select data-d="type" style="max-width:90px"><option value="amount" ${INV.discount.type === 'amount' ? 'selected' : ''}>₱</option><option value="percent" ${INV.discount.type === 'percent' ? 'selected' : ''}>%</option></select><input data-d="value" type="number" min="0" step="0.01" value="${INV.discount.value}"></div></div>
+    <div><label>VAT %</label><input data-vat type="number" min="0" step="0.5" value="${INV.vatPercent}"></div></div>
+    <label>Note on invoice</label><input data-notes value="${esc(INV.notes)}" placeholder="e.g. Price may change after inspection">
+    <label class="chk"><input type="checkbox" data-vis ${INV.visible ? 'checked' : ''}> Show invoice to customer on track page</label>
+    <table style="margin-top:8px"><tr><td class="muted">Subtotal</td><td class="num">${peso(t.sub)}</td></tr>${t.d ? `<tr><td class="muted">Discount</td><td class="num">${peso(-t.d)}</td></tr>` : ''}${t.vat ? `<tr><td class="muted">VAT</td><td class="num">${peso(t.vat)}</td></tr>` : ''}<tr class="total"><td>Total</td><td class="num">${peso(t.total)}</td></tr></table>
+    <button class="btn primary" data-saveinv style="margin-top:10px">Save invoice</button></div>`;
+}
+async function vBooking(ref) {
+  const b = await api('/admin/bookings/' + ref);
+  INV = JSON.parse(JSON.stringify(b.invoice));
+  const t = b.totals, phone = esc(b.phone);
+  const flow = { pending: [['approved', 'Approve', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], approved: [['confirmed', 'Confirm booking', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], confirmed: [['in_service', 'Start service', 1]], in_service: [['ready', 'Mark ready', 1]], ready: [['completed', 'Complete', 1]], reschedule: [['approved', 'Approve original time'], ['declined', 'Decline', 0, 1]] }[b.status] || [];
+  const tpl = ['approved', 'confirmed', 'reschedule', 'declined', 'ready'];
+  return `<div data-ref="${b.ref}" data-status="${b.status}" id="bd"><a class="muted small" href="#/bookings">‹ All bookings</a>
+    <div class="row" style="align-items:center;justify-content:space-between;margin-top:6px"><div><h1 style="margin:0">${esc(b.name)}</h1><div class="muted">${esc(b.ref)} ${badge(b.status)}</div></div>
+    <div style="flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap">${flow.map(([s, l, p, d]) => `<button class="btn ${p ? 'primary' : ''} ${d ? 'danger' : ''}" data-st="${s}">${l}</button>`).join('')}</div></div>
+    <div class="cols" style="margin-top:18px"><div class="stack">
+      <div class="card"><h3>Customer &amp; schedule</h3><dl class="kv"><dt>Phone</dt><dd>${phone}</dd>${b.email ? `<dt>Email</dt><dd>${esc(b.email)}</dd>` : ''}<dt>Vehicle</dt><dd>${esc([b.vehicle.make, b.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${b.size})</dd><dt>Schedule</dt><dd>${fmtDate(b.date)} · ${fmtTime(b.time)} · ~${b.durationHours}h</dd>${b.proposed ? `<dt>Proposed</dt><dd>${fmtDate(b.proposed.date)} ${fmtTime(b.proposed.time)}</dd>` : ''}${b.homeService ? `<dt>Home service</dt><dd>${esc(b.address || '—')}</dd>` : ''}${b.customerNote ? `<dt>Customer note</dt><dd>${esc(b.customerNote)}</dd>` : ''}</dl>
+        <div class="row" style="margin-top:14px"><a class="btn" href="tel:${phone}">📞 Call</a><a class="btn" href="sms:${phone}">💬 SMS</a>${b.email ? `<a class="btn" href="mailto:${esc(b.email)}">✉ Email</a>` : ''}<button class="btn" data-resched>Change date/time</button></div></div>
+      <div class="card"><h3>Invoice <span class="tag">${t.payStatus}</span></h3>${invEditor()}
+        <h3 style="margin-top:22px">Payments</h3>${b.invoice.payments.map((p, i) => `<div class="row" style="align-items:center"><span>${peso(p.amount)} · ${esc(p.method)} · ${fmtDate(p.date)}</span><button class="btn sm" style="flex:0 0 auto" data-rp="${i}">Remove</button></div>`).join('') || '<p class="muted small">No payments yet.</p>'}
+        <div class="row" style="margin-top:8px"><input id="pamt" type="number" min="0" step="0.01" placeholder="Amount"><select id="pmeth"><option>Cash</option><option>GCash</option><option>Maya</option><option>Card</option><option>Bank Transfer</option></select><button class="btn" data-pay style="flex:0 0 auto">Record payment</button></div>
+        <p class="muted small" style="margin-top:8px">Balance due: <b style="color:var(--text)">${peso(Math.max(t.balance, 0))}</b> of ${peso(t.total)}</p>
+        <a class="btn sm" target="_blank" href="/track/${b.ref}">View customer page / print invoice</a></div></div>
+    <div class="stack">
+      <div class="card"><h3>Verification call</h3>${[['called', 'Called customer'], ['details', 'Details confirmed'], ['payment', 'Payment arranged']].map(([k, l]) => `<label class="chk"><input type="checkbox" data-ck="${k}" ${b.checklist[k] ? 'checked' : ''}> ${l}</label>`).join('')}
+        <label>Contact log</label>${b.contactLog.map((c) => `<p class="small"><span class="muted">${fmtStamp(c.at)} · ${esc(c.by)}</span><br>${esc(c.text)}</p>`).join('')}
+        <div class="row" style="flex-wrap:nowrap"><input id="logt" placeholder="e.g. Called 2:15 PM, confirmed"><button class="btn" data-log style="flex:0 0 auto">Add</button></div></div>
+      <div class="card"><h3>Message helper</h3><p class="muted small">Nothing is sent automatically. Copy or open in your own SMS app.</p>
+        ${tpl.map((k) => `<div class="row" style="align-items:center;margin-bottom:6px"><span style="text-transform:capitalize">${k}</span><div style="flex:0 0 auto;display:flex;gap:6px"><button class="btn sm" data-tpl="${k}">Copy</button><a class="btn sm" href="sms:${phone}?body=${encodeURIComponent(TEMPLATES[k](b))}">SMS</a></div></div>`).join('')}</div>
+      <div class="card"><h3>Internal note</h3><textarea id="inote">${esc(b.adminNote)}</textarea><button class="btn sm" data-note style="margin-top:8px">Save note</button>
+        <label>Set status manually</label><select id="stsel">${Object.entries(STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${b.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="card"><h3>History</h3>${b.history.slice().reverse().map((h) => `<p class="small"><span class="muted">${fmtStamp(h.at)} · ${esc(h.by)}</span><br>${esc(h.text)}</p>`).join('')}</div>
+    </div></div></div>`;
+}
+
+document.addEventListener('click', async (e) => {
+  const bd = e.target.closest('#bd'); if (!bd) return;
+  const ref = bd.dataset.ref, t = e.target;
+  const go = async (body, msg) => { try { await act(ref, body); if (msg) toast(msg); refreshCounts(); route(); } catch (ex) { toast(ex.message); } };
+  const st = t.closest('[data-st]');
+  if (st) {
+    const s = st.dataset.st;
+    if (s === 'propose') return quickAction('propose', ref);
+    if (s === 'confirmed' && !(bd.querySelectorAll('[data-ck]:checked').length === 3) && !confirm('The verification checklist is not complete. Confirm anyway?')) return;
+    if (s === 'approved' && bd.dataset.status === 'pending') return quickAction('approve', ref);
+    if (s === 'declined') return quickAction('decline', ref);
+    return go({ action: 'status', status: s, note: '' }, 'Updated');
+  }
+  if (t.closest('[data-resched]')) {
+    const o = await ask('Change date / time', `<label>Date</label><input type="date" name="date" required><label>Time</label><input type="time" name="time" required>`);
+    if (o) go({ action: 'schedule', ...o }, 'Schedule updated');
+  }
+  const l = t.closest('[data-log]'); if (l) { const v = $('#logt').value; if (v.trim()) go({ action: 'log', text: v }); }
+  if (t.closest('[data-note]')) go({ action: 'note', text: $('#inote').value }, 'Saved');
+  const tp = t.closest('[data-tpl]'); if (tp) { const b = await api('/admin/bookings/' + ref); copy(TEMPLATES[tp.dataset.tpl](b)); }
+  if (t.closest('[data-pay]')) go({ action: 'payment', amount: $('#pamt').value, method: $('#pmeth').value }, 'Payment recorded');
+  const rp = t.closest('[data-rp]'); if (rp && confirm('Remove this payment?')) go({ action: 'removePayment', index: +rp.dataset.rp });
+  if (t.closest('[data-addline]')) { INV.lines.push({ desc: 'Custom charge', qty: 1, price: 0, kind: 'custom' }); $('#inv').outerHTML = invEditor(); }
+  const rl = t.closest('[data-rl]'); if (rl) { INV.lines.splice(+rl.dataset.rl, 1); $('#inv').outerHTML = invEditor(); }
+  if (t.closest('[data-saveinv]')) go({ action: 'invoice', lines: INV.lines, discount: INV.discount, vatPercent: INV.vatPercent, visible: INV.visible, notes: INV.notes }, 'Invoice saved');
+});
+document.addEventListener('change', (e) => {
+  const bd = e.target.closest('#bd'); if (!bd) return;
+  const ref = bd.dataset.ref, t = e.target;
+  if (t.dataset.ck) act(ref, { action: 'checklist', [t.dataset.ck]: t.checked }).catch((x) => toast(x.message));
+  if (t.id === 'stsel') act(ref, { action: 'status', status: t.value }).then(() => { toast('Status updated'); refreshCounts(); route(); });
+});
+document.addEventListener('input', (e) => {
+  const t = e.target; if (!INV || !t.closest('#inv')) return;
+  if (t.dataset.l != null) { const l = INV.lines[+t.dataset.l]; l[t.dataset.k] = t.dataset.k === 'desc' ? t.value : Number(t.value); }
+  else if (t.dataset.d) INV.discount[t.dataset.d] = t.dataset.d === 'value' ? Number(t.value) : t.value;
+  else if ('vat' in t.dataset) INV.vatPercent = Number(t.value);
+  else if ('notes' in t.dataset) INV.notes = t.value;
+  else if ('vis' in t.dataset) INV.visible = t.checked;
+  const tt = calcTotals(INV); const tr = $('#inv table'); if (tr) tr.querySelector('.total .num').textContent = peso(tt.total);
+});
+
+/* ---------- services / settings / reports ---------- */
+async function vServices() {
+  const { services } = await api('/admin/services');
+  setTimeout(() => {
+    $('#sf').onsubmit = async (e) => {
+      e.preventDefault();
+      const out = services.map((s) => ({ id: s.id, name: s.name, disabled: $(`[name="off-${s.id}"]`).checked, hours: +$(`[name="h-${s.id}"]`).value, prices: Object.fromEntries(Object.keys(s.prices).map((k) => [k, +$(`[name="p-${s.id}-${k}"]`).value])) }));
+      await api('/admin/services', { method: 'PUT', body: { services: out } }); toast('Prices saved');
+    };
+  });
+  const sizes = ['S', 'M', 'L', 'XL'];
+  return `<h1>Services &amp; prices</h1><form id="sf" class="card" style="overflow-x:auto"><table><thead><tr><th>Service</th>${sizes.map((s) => `<th>${s}</th>`).join('')}<th>Hours</th><th>Hidden</th></tr></thead><tbody>${services.map((s) => `<tr><td>${esc(s.name)}</td>${sizes.map((k) => `<td><input style="min-width:84px" type="number" min="0" name="p-${s.id}-${k}" value="${s.prices[k]}"></td>`).join('')}<td><input style="min-width:64px" type="number" min="1" name="h-${s.id}" value="${s.hours}"></td><td><input type="checkbox" name="off-${s.id}" ${s.disabled ? 'checked' : ''} style="width:20px;min-height:20px"></td></tr>`).join('')}</tbody></table><button class="btn primary" style="margin-top:14px">Save prices</button><p class="muted small">Hours = estimated duration used for slot availability. Changing prices does not change existing bookings.</p></form>`;
+}
+async function vReports() {
+  const q = new URLSearchParams(location.hash.split('?')[1] || '');
+  const from = q.get('from') || todayStr().slice(0, 8) + '01', to = q.get('to') || '9999-12-31';
+  const r = await api(`/admin/reports?from=${from}&to=${to}`);
+  const max = Math.max(1, ...r.byService.map((s) => s.count));
+  const maxH = Math.max(1, ...r.byHour.map((s) => s.count));
+  return `<h1>Reports</h1><form class="row" id="rf" style="margin-bottom:16px;align-items:end"><div><label>From</label><input type="date" name="from" value="${from}"></div><div><label>To</label><input type="date" name="to" value="${to === '9999-12-31' ? '' : to}"></div><button class="btn" style="flex:0 0 auto">Apply</button></form>
+    <div class="stats"><div class="card stat"><span class="muted small">Bookings</span><b>${r.totalBookings}</b></div><div class="card stat"><span class="muted small">Completed</span><b>${r.completed}</b></div><div class="card stat"><span class="muted small">Collected</span><b>${peso(r.revenueCollected)}</b></div><div class="card stat"><span class="muted small">Unpaid balance</span><b>${peso(r.unpaidBalance)}</b></div><div class="card stat"><span class="muted small">Discounts given</span><b>${peso(r.discounts)}</b></div><div class="card stat"><span class="muted small">Cancelled / declined</span><b>${r.cancelled} / ${r.declined}</b></div></div>
+    <div class="cols"><div class="card"><h3>Most booked</h3>${r.byService.map((s) => `<p class="small" style="margin-bottom:2px">${esc(s.name)} · ${s.count}</p><div class="bar"><i style="width:${s.count / max * 100}%"></i></div>`).join('') || '<p class="muted">No data</p>'}</div>
+    <div class="card"><h3>Busy hours</h3>${r.byHour.map((s) => `<p class="small" style="margin-bottom:2px">${fmtTime(s.hour)} · ${s.count}</p><div class="bar"><i style="width:${s.count / maxH * 100}%"></i></div>`).join('') || '<p class="muted">No data</p>'}</div></div>`;
+}
+document.addEventListener('submit', (e) => { if (e.target.id === 'rf') { e.preventDefault(); const f = new FormData(e.target); location.hash = `#/reports?from=${f.get('from')}&to=${f.get('to') || ''}`; } });
+
+async function vSettings() {
+  const s = (await api('/admin/settings')).settings; CFGA.settings = s;
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  setTimeout(() => {
+    $('#setf').onsubmit = async (e) => {
+      e.preventDefault();
+      const g = (n) => $(`[name="${n}"]`);
+      const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value }, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
+    };
+    $('#pwf').onsubmit = async (e) => {
+      e.preventDefault(); const f = new FormData(e.target);
+      try { await api('/admin/password', { method: 'POST', body: { current: f.get('current'), next: f.get('next') } }); toast('Password changed'); e.target.reset(); } catch (ex) { $('#pwe').textContent = ex.message; }
+    };
+  });
+  return `<h1>Settings</h1><form id="setf" class="card stack" style="max-width:720px"><h3>Business</h3>
+    <div><label>Name</label><input name="bname" value="${esc(s.business.name)}"></div>
+    <div class="row"><div><label>Phone (shown to customers)</label><input name="bphone" value="${esc(s.business.phone)}"></div><div><label>Facebook / Messenger link</label><input name="bfb" value="${esc(s.business.facebook)}"></div></div>
+    <div><label>Address</label><input name="baddr" value="${esc(s.business.address)}"></div>
+    <h3>Opening hours</h3>${days.map((d, i) => `<div class="row" style="align-items:center"><span style="min-width:100px;flex:0 0 100px">${d}</span><input type="time" name="o${i}" value="${s.hours[i].open}"><input type="time" name="c${i}" value="${s.hours[i].close}"><label class="chk" style="margin:0;flex:0 0 90px"><input type="checkbox" name="x${i}" ${s.hours[i].closed ? 'checked' : ''}> Closed</label></div>`).join('')}
+    <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
+    <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
+    <div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div>
+    <button class="btn primary">Save settings</button></form>
+    <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;
+}
+
+boot();

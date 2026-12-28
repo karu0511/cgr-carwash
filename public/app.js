@@ -1,0 +1,274 @@
+'use strict';
+let CFG = null;
+const app = $('#app');
+let stream = null;
+
+const NAV = [['/', 'Home'], ['/services', 'Services'], ['/book', 'Book Now'], ['/track', 'Track Booking'], ['/contact', 'Contact']];
+const lastRef = () => localStorage.getItem('cgr_ref');
+
+function path() { return location.pathname.replace(/\/+$/, '') || '/'; }
+function go(to) { history.pushState({}, '', to); route(); window.scrollTo(0, 0); }
+
+/* ---------- chrome ---------- */
+function renderChrome() {
+  const p = path();
+  const act = (to) => (to === '/' ? p === '/' : p.startsWith(to)) ? 'active' : '';
+  const grouped = {};
+  for (const s of CFG.services) (grouped[s.group] = grouped[s.group] || []).push(s);
+  const from = (s) => Math.min(...Object.values(s.prices));
+  const ref = lastRef();
+  $('#nav').innerHTML = `<div class="wrap">
+    <a class="brand" href="/" data-link aria-label="CGR Carwash & Autodetailing"><img src="/img/logo-full.png" alt="CGR Carwash & Autodetailing"></a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="/" data-link class="${act('/')}">Home</a>
+      <div class="dd"><button type="button" aria-haspopup="true">Services ▾</button>
+        <div class="dd-menu">${CFG.services.map((s) => `<a href="/services#${s.id}" data-link>${esc(s.name)}<span>from ${peso(from(s))}</span></a>`).join('')}</div></div>
+      <a href="/book" data-link class="${act('/book')}">Book Now</a>
+      <a href="/track" data-link class="${act('/track')}">Track Booking</a>
+      <a href="/contact" data-link class="${act('/contact')}">Contact</a>
+    </nav>
+    <div class="nav-right">
+      <span class="open-badge" id="openBadge"></span>
+      <form class="track-mini" id="miniTrack"><input placeholder="Reference no." aria-label="Reference number" autocomplete="off"><button aria-label="Track">${ic.track}</button></form>
+      <a class="btn primary" href="/book" data-link>Book Now</a>
+      <button class="menu-btn" id="menuBtn" aria-label="Menu">${ic.menu}</button>
+    </div></div>`;
+  $('#tabbar').innerHTML = `
+    <a href="/" data-link class="${act('/')}">${ic.home}<span>Home</span></a>
+    <a href="/services" data-link class="${act('/services')}">${ic.svc}<span>Services</span></a>
+    <a href="/book" data-link class="book"><span class="ic">${ic.cal}</span><span>Book</span></a>
+    <a href="/track" data-link class="${act('/track')}">${ic.track}<span>Track</span>${ref ? '<i class="pip"></i>' : ''}</a>
+    <a href="${CFG.business.phone ? 'tel:' + esc(CFG.business.phone) : '/contact'}" ${CFG.business.phone ? '' : 'data-link'}>${ic.call}<span>Call</span></a>`;
+  $('#drawer').innerHTML = `<div class="scrim" data-close></div><div class="panel">
+    <img src="/img/logo-mark.png" alt="CGR" style="height:38px;width:auto;align-self:flex-start;margin-bottom:10px">
+    ${NAV.map(([to, l]) => `<a href="${to}" data-link>${l}</a>`).join('')}
+    ${ref ? `<a href="/track/${esc(ref)}" data-link>My booking · ${esc(ref)}</a>` : ''}
+    <hr style="border:0;border-top:1px solid var(--line);width:100%">
+    ${CFG.business.phone ? `<a href="tel:${esc(CFG.business.phone)}">Call ${esc(CFG.business.phone)}</a>` : ''}
+    ${CFG.business.address ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(CFG.business.address)}">Get directions</a>` : ''}
+    ${CFG.business.facebook ? `<a target="_blank" rel="noopener" href="${esc(CFG.business.facebook)}">Message us on Facebook</a>` : ''}</div>`;
+  $('#foot').innerHTML = `<div>© ${new Date().getFullYear()} ${esc(CFG.business.name)}${CFG.business.address ? ' · ' + esc(CFG.business.address) : ''}${CFG.business.phone ? ' · ' + esc(CFG.business.phone) : ''}</div>`;
+  updateOpen();
+}
+function updateOpen() {
+  const s = openState(CFG), el = $('#openBadge');
+  if (el && s) { el.className = 'open-badge' + (s.open ? ' open' : ''); el.innerHTML = `<i class="dot"></i>${s.text}`; }
+}
+setInterval(() => CFG && updateOpen(), 60000);
+
+let lastY = 0;
+addEventListener('scroll', () => {
+  const nav = $('#nav'), y = scrollY;
+  nav.classList.toggle('scrolled', y > 4);
+  nav.classList.toggle('hide', y > lastY && y > 120);
+  lastY = y;
+}, { passive: true });
+
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-link]');
+  if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); $('#drawer').classList.remove('open'); go(a.getAttribute('href')); return; }
+  if (e.target.closest('#menuBtn')) $('#drawer').classList.add('open');
+  if (e.target.closest('[data-close]')) $('#drawer').classList.remove('open');
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.id === 'miniTrack' || e.target.classList.contains('trackForm')) {
+    e.preventDefault();
+    const v = e.target.querySelector('input').value.trim().toUpperCase();
+    if (v) go('/track/' + encodeURIComponent(v));
+  }
+});
+addEventListener('popstate', route);
+
+/* ---------- pages ---------- */
+const minPrice = (s) => Math.min(...Object.values(s.prices));
+function serviceCards(withIncludes) {
+  const groups = {};
+  for (const s of CFG.services) (groups[s.group] = groups[s.group] || []).push(s);
+  return Object.entries(groups).map(([g, list]) => `<div class="group-title">${esc(g)}</div><div class="grid">${list.map((s) => `
+    <div class="card svc" id="${s.id}"><h3 style="margin:0">${esc(s.name)}</h3><div class="muted small">${esc(s.tagline || '')}${s.warranty ? ' · ' + esc(s.warranty) + ' warranty' : ''}</div>
+    <div class="price">${s.priceNote ? esc(s.priceNote) : 'from ' + peso(minPrice(s))}</div>
+    ${s.priceNote ? '' : `<table class="small"><tr>${CFG.sizes.map((z) => `<th>${z.id}</th>`).join('')}</tr><tr>${CFG.sizes.map((z) => `<td>${peso(s.prices[z.id])}</td>`).join('')}</tr></table>`}
+    ${withIncludes && s.includes.length ? `<ul>${s.includes.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+    <div style="margin-top:auto;padding-top:10px"><a class="btn sm" href="/book?s=${s.id}" data-link>Book this</a></div></div>`).join('')}</div>`).join('');
+}
+
+function pageHome() {
+  const ref = lastRef();
+  app.innerHTML = `<section class="hero">
+    <img class="logo" src="/img/logo-full.png" alt="CGR Carwash & Autodetailing">
+    <p class="lead">Book in about a minute. No account needed. Track your booking with a reference number.</p>
+    <div class="actions"><a class="btn primary" href="/book" data-link>Book a service</a><a class="btn" href="/services" data-link>View services &amp; prices</a></div>
+    <form class="card trackbox trackForm"><label style="margin-top:0" for="hr">Already booked? Track your booking</label>
+      <div class="row" style="flex-wrap:nowrap"><input id="hr" placeholder="CGR-250112-7K4P" autocomplete="off" style="text-transform:uppercase" value="${esc(ref || '')}"><button class="btn primary" style="flex:0 0 auto">Track</button></div></form>
+  </section>
+  <h2 style="margin-top:44px">Popular services</h2>
+  <div class="grid">${CFG.services.filter((s) => ['signature', 'interior', 'ceramic', 'polish'].includes(s.id)).map((s) => `
+    <a class="card svc" href="/services#${s.id}" data-link><h3 style="margin:0">${esc(s.name)}</h3><div class="muted small">${esc(s.tagline || '')}</div><div class="price">from ${peso(minPrice(s))}</div></a>`).join('')}</div>
+  <h2 style="margin-top:44px">How it works</h2>
+  <div class="grid">${[['1', 'Choose a service', 'Pick your service and vehicle size. The price updates instantly.'], ['2', 'Pick a time', 'Only open slots are shown.'], ['3', 'Get your reference number', 'Keep it. Check approval and your invoice any time.'], ['4', 'We call you', 'Our staff will call to verify details and payment.']].map(([n, t, d]) => `<div class="card"><div class="muted small">Step ${n}</div><h3>${t}</h3><p class="muted small">${d}</p></div>`).join('')}</div>`;
+}
+
+function pageServices() {
+  app.innerHTML = `<h1>Services &amp; prices</h1><p class="muted">Prices depend on your vehicle size. S = Small, M = Medium, L = Large, XL = Extra Large.</p>
+    <p class="muted small">${CFG.sizes.map((z) => `<b>${z.id}</b> ${esc(z.hint)}`).join(' · ')}</p>${serviceCards(true)}
+    <p class="muted small" style="margin-top:24px">${esc(CFG.homeServiceNote)}</p>`;
+  if (location.hash) $(location.hash)?.scrollIntoView();
+}
+
+function pageContact() {
+  const b = CFG.business, days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  app.innerHTML = `<div class="narrow"><h1>Contact</h1><div class="card stack">
+    ${b.phone ? `<p><b>Phone</b><br><a href="tel:${esc(b.phone)}">${esc(b.phone)}</a></p>` : ''}
+    ${b.address ? `<p><b>Address</b><br>${esc(b.address)}<br><a class="muted small" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(b.address)}">Get directions</a></p>` : ''}
+    ${b.facebook ? `<p><b>Facebook</b><br><a target="_blank" rel="noopener" href="${esc(b.facebook)}">${esc(b.facebook)}</a></p>` : ''}
+    <div><b>Opening hours</b><table>${[1, 2, 3, 4, 5, 6, 0].map((d) => { const h = CFG.hours[d]; return `<tr><td>${days[d]}</td><td class="num">${h.closed ? 'Closed' : fmtTime(h.open) + ' – ' + fmtTime(h.close)}</td></tr>`; }).join('')}</table></div>
+    ${!b.phone && !b.address ? '<p class="muted small">Contact details will appear here once the shop adds them in Admin → Settings.</p>' : ''}
+  </div></div>`;
+}
+
+/* ---------- booking ---------- */
+function pageBook() {
+  const pre = new URLSearchParams(location.search).get('s');
+  const st = { step: 1, ids: new Set(pre ? [pre] : []), size: '', date: '', time: '', slots: null, hours: 1, form: { home: false } };
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: CFG.timezone });
+  const total = () => [...st.ids].reduce((a, id) => a + (st.size ? CFG.services.find((s) => s.id === id).prices[st.size] : 0), 0);
+
+  async function loadSlots() {
+    st.slots = null; draw();
+    try { const r = await api(`/slots?date=${st.date}&services=${[...st.ids].join(',')}`); st.slots = r.slots; st.hours = r.hours; } catch { st.slots = []; }
+    draw();
+  }
+
+  function draw() {
+    const stepper = `<div class="stepper">${[1, 2, 3].map((i) => `<div class="${i <= st.step ? 'done' : ''}"></div>`).join('')}</div>`;
+    let body = '';
+    if (st.step === 1) {
+      const groups = {};
+      for (const s of CFG.services) (groups[s.group] = groups[s.group] || []).push(s);
+      body = `<div class="step-label">Step 1 of 3 · Service &amp; vehicle</div><h1>What do you need?</h1>
+        <h3>Vehicle size</h3><div class="pick-list sizes">${CFG.sizes.map((z) => `<label class="pick"><input type="radio" name="size" value="${z.id}" ${st.size === z.id ? 'checked' : ''}><span class="box"><span><span class="t">${z.id} · ${z.label}</span><br><span class="d">${esc(z.hint)}</span></span></span></label>`).join('')}</div>
+        <h3 style="margin-top:24px">Services <span class="muted small">(choose one or more)</span></h3>
+        ${Object.entries(groups).map(([g, l]) => `<div class="group-title">${esc(g)}</div><div class="pick-list">${l.map((s) => `<label class="pick"><input type="checkbox" name="svc" value="${s.id}" ${st.ids.has(s.id) ? 'checked' : ''}><span class="box"><span><span class="t">${esc(s.name)}</span><br><span class="d">${esc(s.tagline || '')} · ~${s.hours}h${s.warranty ? ' · ' + esc(s.warranty) + ' warranty' : ''}</span></span><span class="p">${st.size ? (s.priceNote ? esc(s.priceNote) : peso(s.prices[st.size])) : (s.priceNote ? esc(s.priceNote) : 'from ' + peso(minPrice(s)))}</span></span></label>`).join('')}</div>`).join('')}
+        <label class="pick" style="margin-top:20px"><input type="checkbox" id="home" ${st.form.home ? 'checked' : ''}><span class="box"><span><span class="t">Home service</span><br><span class="d">${esc(CFG.homeServiceNote)}</span></span></span></label>
+        <div class="err" id="err"></div>
+        <div class="summary"><div><div class="muted small">Estimated total</div><b style="font-size:1.25rem">${peso(total())}</b></div><button class="btn primary" id="next">Choose date</button></div>`;
+    } else if (st.step === 2) {
+      body = `<div class="step-label">Step 2 of 3 · Date &amp; time</div><h1>When?</h1>
+        <label for="date">Date</label><input type="date" id="date" min="${today}" value="${st.date}">
+        <div style="margin-top:16px">${!st.date ? '<p class="muted">Pick a date to see available times.</p>' : st.slots === null ? '<p class="muted">Loading…</p>' : !st.slots.length ? '<p class="muted">We are closed or fully booked that day. Please try another date.</p>' : `<div class="slots">${st.slots.map((s) => `<button type="button" class="slot ${st.time === s.time ? 'sel' : ''}" data-time="${s.time}" ${s.free ? '' : 'disabled'}>${fmtTime(s.time)}</button>`).join('')}</div><p class="muted small" style="margin-top:12px">Estimated duration: ~${st.hours} hour${st.hours > 1 ? 's' : ''}. Large jobs may continue to the next day.</p>`}</div>
+        <div class="err" id="err"></div>
+        <div class="summary"><button class="btn" id="back">Back</button><button class="btn primary" id="next">Your details</button></div>`;
+    } else {
+      const f = st.form;
+      body = `<div class="step-label">Step 3 of 3 · Your details</div><h1>Almost done</h1>
+        <div class="card muted small">${[...st.ids].map((id) => esc(CFG.services.find((s) => s.id === id).name)).join(' + ')} · ${st.size} · ${fmtDate(st.date)} ${fmtTime(st.time)} · est. <b style="color:var(--text)">${peso(total())}</b></div>
+        <form id="f"><label for="name">Full name</label><input id="name" required autocomplete="name" value="${esc(f.name || '')}">
+        <label for="phone">Mobile number</label><input id="phone" type="tel" required autocomplete="tel" inputmode="tel" value="${esc(f.phone || '')}">
+        <div class="row"><div><label for="make">Car make &amp; model</label><input id="make" placeholder="e.g. Toyota Vios" value="${esc(f.make || '')}"></div><div><label for="plate">Plate no. (optional)</label><input id="plate" style="text-transform:uppercase" value="${esc(f.plate || '')}"></div></div>
+        ${st.form.home ? `<label for="address">Home service address</label><textarea id="address" required>${esc(f.address || '')}</textarea>` : ''}
+        <label for="notes">Notes (optional)</label><textarea id="notes" placeholder="Scratches, heavy dirt, pet hair…">${esc(f.notes || '')}</textarea>
+        <p class="muted small">By booking, you agree that our staff may call you about this booking. Keep your reference number to check your status anytime.</p>
+        <div class="err" id="err"></div>
+        <div class="summary"><button type="button" class="btn" id="back">Back</button><button class="btn primary" id="submit">Submit booking</button></div></form>`;
+    }
+    app.innerHTML = `<div class="narrow" style="margin:0 auto">${stepper}${body}</div>`;
+  }
+
+  const err = (m) => { const e = $('#err'); if (e) e.textContent = m; };
+  const grab = () => { for (const k of ['name', 'phone', 'make', 'plate', 'address', 'notes']) { const el = $('#' + k); if (el) st.form[k] = el.value; } };
+  app.onchange = (e) => {
+    const t = e.target;
+    if (t.name === 'size') { st.size = t.value; draw(); }
+    if (t.name === 'svc') { t.checked ? st.ids.add(t.value) : st.ids.delete(t.value); st.time = ''; draw(); }
+    if (t.id === 'home') { st.form.home = t.checked; }
+    if (t.id === 'date') { st.date = t.value; st.time = ''; if (st.date) loadSlots(); else draw(); }
+  };
+  app.onclick = async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.time) { st.time = t.dataset.time; draw(); }
+    if (t.id === 'back') { grab(); st.step--; draw(); }
+    if (t.id === 'next') {
+      if (st.step === 1) { if (!st.size) return err('Please choose your vehicle size.'); if (!st.ids.size) return err('Please choose at least one service.'); st.step = 2; draw(); if (st.date) loadSlots(); }
+      else { if (!st.date || !st.time) return err('Please choose a date and time.'); st.step = 3; draw(); }
+    }
+  };
+  app.onsubmit = async (e) => {
+    if (e.target.id !== 'f') return;
+    e.preventDefault(); grab();
+    const btn = $('#submit'); btn.disabled = true;
+    try {
+      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, notes: st.form.notes } });
+      localStorage.setItem('cgr_ref', r.ref);
+      renderChrome();
+      go('/track/' + r.ref + '?new=1');
+    } catch (ex) { err(ex.message); btn.disabled = false; }
+  };
+  draw();
+}
+
+/* ---------- track ---------- */
+const FLOW = [['pending', 'Pending'], ['approved', 'Approved'], ['confirmed', 'Confirmed'], ['in_service', 'In service'], ['ready', 'Ready'], ['completed', 'Done']];
+
+function pageTrackSearch() {
+  const ref = lastRef();
+  app.innerHTML = `<div class="narrow" style="margin:0 auto"><h1>Track your booking</h1><p class="muted">Enter the reference number you received when you booked.</p>
+    <form class="card trackForm"><label for="tr" style="margin-top:0">Reference number</label><input id="tr" placeholder="CGR-250112-7K4P" autocomplete="off" style="text-transform:uppercase" autofocus>
+    <button class="btn primary block" style="margin-top:14px">Track</button></form>
+    ${ref ? `<a class="card" style="display:block;margin-top:14px" href="/track/${esc(ref)}" data-link><span class="muted small">Your last booking</span><br><b>${esc(ref)}</b></a>` : ''}</div>`;
+}
+
+async function pageTrack(ref, isNew) {
+  app.innerHTML = '<p class="muted center">Loading…</p>';
+  let v;
+  const load = async () => { v = await api('/track/' + encodeURIComponent(ref)); localStorage.setItem('cgr_ref', v.ref); draw(); };
+  const draw = () => {
+    const idx = FLOW.findIndex(([s]) => s === v.status);
+    const off = ['declined', 'cancelled', 'reschedule'].includes(v.status);
+    const visited = new Set(v.timeline.map((t) => t.status));
+    const tl = off ? '' : `<div class="timeline" aria-label="Progress">${FLOW.map(([s, l], i) => `<div class="st ${i <= idx ? 'done' : ''} ${i === idx ? 'now' : ''}"><i></i>${l}</div>`).join('')}</div>`;
+    const phone = CFG.business.phone;
+    app.innerHTML = `<div class="narrow stack" style="margin:0 auto">
+      ${isNew ? `<div class="card center"><h2>Booking received 🎉</h2><p class="muted">Save your reference number. You will need it to check your status.</p><div class="refbox">${esc(v.ref)}</div>
+        <div class="row" style="margin-top:12px"><button class="btn" data-copy="${esc(v.ref)}">Copy number</button><button class="btn" data-copy="${esc(location.origin + '/track/' + v.ref)}">Copy link</button></div></div>` : ''}
+      <div class="card"><div class="row" style="align-items:center;justify-content:space-between"><div><div class="muted small">Reference</div><b style="font-family:ui-monospace,Consolas,monospace;font-size:1.15rem">${esc(v.ref)}</b></div><div style="flex:0 0 auto">${badge(v.status)}</div></div>
+        ${tl}
+        <div class="callout"><b>${esc(v.statusText)}</b>${v.publicNote ? `<p>${esc(v.publicNote)}</p>` : ''}${['pending', 'approved'].includes(v.status) && phone ? `<p class="small muted">Questions? Call <a href="tel:${esc(phone)}" style="text-decoration:underline">${esc(phone)}</a></p>` : ''}</div>
+        ${v.proposed ? `<div class="card" style="margin-top:14px"><b>Proposed new time</b><p>${fmtDate(v.proposed.date)} at ${fmtTime(v.proposed.time)}</p><div class="row"><button class="btn primary" data-do="accept">Accept new time</button><button class="btn" data-do="cancel">Cancel booking</button></div></div>` : ''}
+        <dl class="kv" style="margin-top:18px"><dt>Name</dt><dd>${esc(v.firstName)}</dd><dt>Schedule</dt><dd>${fmtDate(v.date)} · ${fmtTime(v.time)}</dd><dt>Vehicle</dt><dd>${esc([v.vehicle.make, v.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${v.size})</dd>${v.homeService ? '<dt>Location</dt><dd>Home service</dd>' : ''}</dl>
+        ${['pending', 'approved'].includes(v.status) ? '<div class="no-print" style="margin-top:14px"><button class="btn sm danger" data-do="cancel">Cancel booking</button></div>' : ''}</div>
+      ${v.invoice ? invoiceHtml(v) : '<div class="card muted">Your invoice will appear here after our staff verify your booking.</div>'}
+      <p class="muted small center no-print">Last updated ${fmtStamp(v.updatedAt)} · This page updates automatically.</p></div>`;
+  };
+  app.onclick = async (e) => {
+    const c = e.target.closest('[data-copy]'); if (c) return copy(c.dataset.copy);
+    const d = e.target.closest('[data-do]'); if (!d) return;
+    if (d.dataset.do === 'cancel' && !confirm('Cancel this booking?')) return;
+    try { v = await api(`/track/${ref}/${d.dataset.do}`, { method: 'POST', body: {} }); draw(); } catch (ex) { toast(ex.message); }
+  };
+  try { await load(); } catch (ex) {
+    app.innerHTML = `<div class="narrow card center" style="margin:0 auto"><h2>Not found</h2><p class="muted">${esc(ex.message)}</p><p class="muted small">Check the reference number. It looks like CGR-250112-7K4P.</p><a class="btn" href="/track" data-link>Try again</a></div>`;
+    return;
+  }
+  const es = new EventSource(`/api/track/${encodeURIComponent(ref)}/stream`);
+  es.onmessage = () => load().catch(() => {});
+  stream = es;
+}
+
+/* ---------- router ---------- */
+function route() {
+  if (stream) { stream.close(); stream = null; }
+  app.onclick = app.onchange = app.onsubmit = null;
+  renderChrome();
+  const p = path();
+  const t = /^\/track\/([^/]+)$/.exec(p);
+  document.title = 'CGR Carwash & Autodetailing';
+  if (p === '/') pageHome();
+  else if (p === '/services') pageServices();
+  else if (p === '/book') pageBook();
+  else if (p === '/contact') pageContact();
+  else if (p === '/track') pageTrackSearch();
+  else if (t) pageTrack(decodeURIComponent(t[1]).toUpperCase(), new URLSearchParams(location.search).get('new') === '1');
+  else go('/');
+}
+
+api('/config').then((c) => { CFG = c; route(); }).catch(() => { app.innerHTML = '<p class="center muted">Cannot reach the server. Please try again.</p>'; });

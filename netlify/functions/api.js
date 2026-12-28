@@ -1,5 +1,3 @@
-const { run } = require('../../server.js');
-
 function makeRes() {
   const r = { statusCode: 200, headers: {}, chunks: [], headersSent: false };
   r.setHeader = (k, v) => { r.headers[k.toLowerCase()] = v; };
@@ -10,6 +8,9 @@ function makeRes() {
 }
 
 exports.handler = async (event) => {
+  let run;
+  try { ({ run } = require('../../server.js')); }
+  catch (e) { return { statusCode: 500, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'Load failed: ' + e.message }) }; }
   const h = event.headers || {};
   const url = event.rawUrl ? new URL(event.rawUrl) : null;
   const req = {
@@ -26,7 +27,7 @@ exports.handler = async (event) => {
     } catch (e) {
       if (e.conflict) continue;
       console.error(e);
-      return { statusCode: 500, headers: { 'content-type': 'application/json' }, body: '{"error":"Server error"}' };
+      return { statusCode: 500, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'Server error: ' + e.message }) };
     }
     const { 'set-cookie': cookie, ...headers } = res.headers;
     const out = { statusCode: res.statusCode, headers, body: res.chunks.join('') };

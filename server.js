@@ -57,7 +57,7 @@ let db, dbVersion = 0, dirty = false, fileLoaded = false;
 async function sb(method, query, body, extra = {}) {
   const r = await fetch(`${SB_URL}/rest/v1/cgr_store${query}`, {
     method,
-    headers: { apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY, 'Content-Type': 'application/json', ...extra },
+    headers: { apikey: SB_KEY, ...(SB_KEY.startsWith('eyJ') ? { Authorization: 'Bearer ' + SB_KEY } : {}), 'Content-Type': 'application/json', ...extra },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!r.ok) throw new Error('Database error ' + r.status + ' ' + (await r.text()).slice(0, 200));

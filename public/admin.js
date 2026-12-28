@@ -259,6 +259,8 @@ const QR = (b, S) => {
     ['faq-home', 'FAQ: home service', [], `Yes, we offer home service${S.homeServiceFee ? ' with a fee of ₱' + S.homeServiceFee : ''}. Please share your address and pin your location when booking.`],
   ];
 };
+const DEFAULT_ADDONS = [{ name: 'Pet hair removal', price: 300 }, { name: 'Heavy dirt surcharge', price: 200 }, { name: 'Odor / smoke treatment', price: 500 }, { name: 'Engine bay wash', price: 400 }, { name: 'Express service (rush)', price: 150 }];
+let ADDONS = DEFAULT_ADDONS;
 let INV = null, QRS = null;
 function calcTotals(inv) {
   const sub = inv.lines.reduce((a, l) => a + l.qty * l.price, 0);
@@ -270,7 +272,8 @@ function calcTotals(inv) {
 function invEditor() {
   const t = calcTotals(INV);
   return `<div id="inv">${INV.lines.map((l, i) => `<div class="inv-line"><input data-l="${i}" data-k="desc" value="${esc(l.desc)}" aria-label="Description"><input data-l="${i}" data-k="qty" type="number" min="0" step="1" value="${l.qty}" aria-label="Qty"><input data-l="${i}" data-k="price" type="number" step="0.01" value="${l.price}" aria-label="Price"><button class="btn sm" data-rl="${i}" aria-label="Remove">✕</button></div>`).join('')}
-    <button class="btn sm" data-addline>+ Add line</button>
+    <div class="muted small" style="margin:10px 0 4px">Quick add-ons</div><div class="row" style="gap:6px">${ADDONS.map((a, i) => `<button type="button" class="btn sm" data-addon="${i}">+ ${esc(a.name)}${a.price ? ' · ' + peso(a.price) : ''}</button>`).join('')}<button class="btn sm" data-addline>+ Custom line</button></div>
+    <p class="muted small">For a discount or deduction, enter a negative price on a line.</p>
     <div class="row" style="margin-top:12px"><div><label>Discount</label><div class="row" style="flex-wrap:nowrap"><select data-d="type" style="max-width:90px"><option value="amount" ${INV.discount.type === 'amount' ? 'selected' : ''}>₱</option><option value="percent" ${INV.discount.type === 'percent' ? 'selected' : ''}>%</option></select><input data-d="value" type="number" min="0" step="0.01" value="${INV.discount.value}"></div></div>
     <div><label>VAT %</label><input data-vat type="number" min="0" step="0.5" value="${INV.vatPercent}"></div></div>
     <label>Note on invoice</label><input data-notes value="${esc(INV.notes)}" placeholder="e.g. Price may change after inspection">
@@ -285,6 +288,7 @@ async function vBooking(ref) {
   const flow = { pending: [['approved', 'Approve', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], approved: [['confirmed', 'Confirm booking', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], confirmed: [['in_service', 'Start service', 1]], in_service: [['ready', 'Mark ready', 1]], ready: [['completed', 'Complete', 1]], reschedule: [['approved', 'Approve original time'], ['declined', 'Decline', 0, 1]] }[b.status] || [];
   const S = (await api('/admin/settings')).settings;
   QRS = QR(b, S);
+  ADDONS = S.addons || DEFAULT_ADDONS;
   const rec = QRS.find((q) => q[2].includes(b.status)) || QRS[0];
   const sorted = [rec, ...QRS.filter((q) => q !== rec)];
   const photoGrid = (k) => (b.photos || []).filter((p) => p.kind === k).map((p) => `<div class="ph"><img src="${esc(p.url)}" alt="${k}"><button class="btn sm" data-delph="${p.id}" aria-label="Delete photo">✕</button></div>`).join('');
@@ -348,6 +352,7 @@ document.addEventListener('click', async (e) => {
   if (dp && confirm('Delete this photo?')) { try { await api(`/admin/bookings/${ref}/photos/${dp.dataset.delph}`, { method: 'DELETE' }); route(); } catch (ex) { toast(ex.message); } }
   if (t.closest('[data-pay]')) go({ action: 'payment', amount: $('#pamt').value, method: $('#pmeth').value }, 'Payment recorded');
   const rp = t.closest('[data-rp]'); if (rp && confirm('Remove this payment?')) go({ action: 'removePayment', index: +rp.dataset.rp });
+  const ad = t.closest('[data-addon]'); if (ad) { const a = ADDONS[+ad.dataset.addon]; INV.lines.push({ desc: a.name, qty: 1, price: a.price, kind: 'custom' }); $('#inv').outerHTML = invEditor(); }
   if (t.closest('[data-addline]')) { INV.lines.push({ desc: 'Custom charge', qty: 1, price: 0, kind: 'custom' }); $('#inv').outerHTML = invEditor(); }
   const rl = t.closest('[data-rl]'); if (rl) { INV.lines.splice(+rl.dataset.rl, 1); $('#inv').outerHTML = invEditor(); }
   if (t.closest('[data-saveinv]')) go({ action: 'invoice', lines: INV.lines, discount: INV.discount, vatPercent: INV.vatPercent, visible: INV.visible, notes: INV.notes }, 'Invoice saved');
@@ -453,7 +458,7 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
@@ -470,6 +475,7 @@ async function vSettings() {
     <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
     <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
     <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
+    <div><label>Invoice add-ons (one per line: Name | Price). Shown as quick buttons on each invoice.</label><textarea name="addons" rows="5">${esc((s.addons || DEFAULT_ADDONS).map((a) => a.name + ' | ' + a.price).join('\n'))}</textarea></div>
     <div><label>Blocked phone numbers (fake bookers, separated by comma or space)</label><textarea name="blocked">${esc((s.blockedPhones || []).join(', '))}</textarea></div>
     <button class="btn primary">Save settings</button></form>
     <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;

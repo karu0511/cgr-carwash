@@ -662,6 +662,7 @@ async function handle(req, res) {
     if (Array.isArray(n.blackout)) s.blackout = n.blackout.filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).slice(0, 400);
     if (n.vatPercent >= 0) s.vatPercent = Math.min(100, Number(n.vatPercent));
     if (typeof n.blockedPhones === 'string') s.blockedPhones = [...new Set(n.blockedPhones.split(/[,;\n]+/).map(normPhone).filter(Boolean))].slice(0, 500);
+    if (typeof n.addons === 'string') s.addons = n.addons.split('\n').map((l) => l.split('|')).map(([d, p]) => ({ name: clean(d, 80), price: money(Math.max(-1e6, Math.min(1e6, Number(p) || 0))) })).filter((a) => a.name).slice(0, 40);
     if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
     save();

@@ -169,7 +169,9 @@ function pageBook() {
         <label for="phone">Mobile number</label><input id="phone" type="tel" required autocomplete="tel" inputmode="tel" value="${esc(f.phone || '')}">
         <div class="row"><div><label for="make">Car make &amp; model</label><input id="make" placeholder="e.g. Toyota Vios" value="${esc(f.make || '')}"></div><div><label for="plate">Plate no. (optional)</label><input id="plate" style="text-transform:uppercase" value="${esc(f.plate || '')}"></div></div>
         ${st.form.home ? `<label for="address">Home service address</label><textarea id="address" required>${esc(f.address || '')}</textarea>
-        <div class="row" style="flex-wrap:nowrap;align-items:center;margin-top:8px"><button type="button" class="btn" id="pinme" style="flex:0 0 auto">📍 Pin my location</button><span class="muted small" id="pinmsg">${st.geo ? 'Pinned ✓ ' + st.geo.lat.toFixed(5) + ', ' + st.geo.lng.toFixed(5) : 'Tap to share your exact location so we can find you.'}</span></div>` : ''}
+        <div class="row" style="flex-wrap:nowrap;align-items:center;margin-top:8px"><button type="button" class="btn" id="pinme" style="flex:0 0 auto">📍 Pin my location</button><span class="muted small" id="pinmsg">${st.geo ? 'Pinned ✓ Check the map below. Wrong spot? Paste a Google Maps link instead.' : 'Tap to share your exact location on Google Maps.'}</span></div>
+        ${st.geo ? `<iframe class="mapframe" title="Your pinned location" loading="lazy" referrerpolicy="no-referrer" src="https://maps.google.com/maps?q=${st.geo.lat},${st.geo.lng}&z=17&output=embed"></iframe>` : ''}
+        <div class="row" style="flex-wrap:nowrap;margin-top:8px"><input id="maplink" placeholder="Or paste a Google Maps link (Share → Copy link)" autocomplete="off"><button type="button" class="btn" id="usemap" style="flex:0 0 auto">Use link</button></div>` : ''}
         <div style="position:absolute;left:-9999px" aria-hidden="true"><input id="website" tabindex="-1" autocomplete="off"></div>
         <label for="notes">Notes (optional)</label><textarea id="notes" placeholder="Scratches, heavy dirt, pet hair…">${esc(f.notes || '')}</textarea>
         <label for="promo">Promo code (optional)</label>
@@ -194,6 +196,12 @@ function pageBook() {
   app.onclick = async (e) => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.time) { st.time = t.dataset.time; draw(); }
+    if (t.id === 'usemap') {
+      grab(); const v = ($('#maplink') || {}).value || '';
+      if (!v.trim()) return toast('Paste a Google Maps link first.');
+      t.disabled = true;
+      api('/geo/resolve', { method: 'POST', body: { url: v } }).then((g) => { st.geo = g; draw(); toast('Location pinned'); }).catch((ex) => { t.disabled = false; toast(ex.message); });
+    }
     if (t.id === 'pinme') {
       grab(); t.disabled = true; $('#pinmsg').textContent = 'Getting your location…';
       if (!navigator.geolocation) { t.disabled = false; $('#pinmsg').textContent = 'Location is not supported. Please type your full address.'; return; }

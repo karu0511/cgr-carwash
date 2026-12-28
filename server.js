@@ -333,6 +333,32 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+/* ---------- google maps links ---------- */
+const MAP_HOSTS = ['maps.app.goo.gl', 'goo.gl', 'google.com', 'www.google.com', 'maps.google.com'];
+function coordsFrom(s) {
+  s = decodeURIComponent(s);
+  const m = /@(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)/.exec(s) || /!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/.exec(s) || /[?&](?:q|ll|query|destination|center)=(-?\d{1,3}\.\d+)[,+ ](-?\d{1,3}\.\d+)/.exec(s);
+  if (!m) return null;
+  const lat = +m[1], lng = +m[2];
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+async function resolveMapLink(raw) {
+  const direct = /^\s*(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/.exec(raw);
+  if (direct) return { lat: +direct[1], lng: +direct[2] };
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  for (let i = 0; i < 5; i++) {
+    if (u.protocol !== 'https:' || !MAP_HOSTS.includes(u.hostname)) return null;
+    const c = coordsFrom(u.href); if (c) return c;
+    let r;
+    try { r = await fetch(u.href, { redirect: 'manual', headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(6000) }); } catch { return null; }
+    const loc = r.headers.get('location');
+    if (!loc) return null;
+    try { u = new URL(loc, u); } catch { return null; }
+  }
+  return null;
+}
+
 /* ---------- spam protection ---------- */
 function normPhone(raw) {
   let d = String(raw || '').replace(/\D/g, '');
@@ -414,7 +440,7 @@ async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: ${SB_URL}; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: ${SB_URL}; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://maps.google.com https://www.google.com; frame-ancestors 'none'`);
 
   if (!USE_SB && /^\/photos\/[\w.-]+\.jpg$/.test(p)) {
     return fs.readFile(path.join(DATA_DIR, 'photos', path.basename(p)), (err, data) => {
@@ -431,6 +457,11 @@ async function handle(req, res) {
   const m = req.method;
 
   /* --- public --- */
+  if (p === '/api/geo/resolve' && m === 'POST') {
+    if (limited('geo:' + ip, 30, 600000)) return fail(res, 429, 'Too many requests.');
+    const g = await resolveMapLink(String(body.url || '').trim());
+    return g ? send(res, 200, g) : fail(res, 400, 'Could not read a location from that link. Use Pin my location or copy the link from Google Maps.');
+  }
   if (p === '/api/config' && m === 'GET') {
     return send(res, 200, {
       business: db.settings.business, timezone: db.settings.timezone, hours: db.settings.hours, sizes: SIZES,

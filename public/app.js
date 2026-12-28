@@ -131,7 +131,10 @@ function pageBook() {
   const pre = new URLSearchParams(location.search).get('s');
   const st = { step: 1, ids: new Set(pre ? [pre] : []), size: '', date: '', time: '', slots: null, hours: 1, form: { home: false } };
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: CFG.timezone });
-  const total = () => [...st.ids].reduce((a, id) => a + (st.size ? CFG.services.find((s) => s.id === id).prices[st.size] : 0), 0);
+  const svcTotal = () => [...st.ids].reduce((a, id) => a + (st.size ? CFG.services.find((s) => s.id === id).prices[st.size] : 0), 0);
+  const fee = () => (st.form.home ? CFG.homeServiceFee || 0 : 0);
+  const disc = () => (st.promo ? st.promo.discount : 0);
+  const total = () => Math.max(0, svcTotal() - disc()) + fee();
 
   async function loadSlots() {
     st.slots = null; draw();
@@ -149,7 +152,7 @@ function pageBook() {
         <h3>Vehicle size</h3><div class="pick-list sizes">${CFG.sizes.map((z) => `<label class="pick"><input type="radio" name="size" value="${z.id}" ${st.size === z.id ? 'checked' : ''}><span class="box"><span><span class="t">${z.id} · ${z.label}</span><br><span class="d">${esc(z.hint)}</span></span></span></label>`).join('')}</div>
         <h3 style="margin-top:24px">Services <span class="muted small">(choose one or more)</span></h3>
         ${Object.entries(groups).map(([g, l]) => `<div class="group-title">${esc(g)}</div><div class="pick-list">${l.map((s) => `<label class="pick"><input type="checkbox" name="svc" value="${s.id}" ${st.ids.has(s.id) ? 'checked' : ''}><span class="box"><span><span class="t">${esc(s.name)}</span><br><span class="d">${esc(s.tagline || '')} · ~${s.hours}h${s.warranty ? ' · ' + esc(s.warranty) + ' warranty' : ''}</span></span><span class="p">${st.size ? (s.priceNote ? esc(s.priceNote) : peso(s.prices[st.size])) : (s.priceNote ? esc(s.priceNote) : 'from ' + peso(minPrice(s)))}</span></span></label>`).join('')}</div>`).join('')}
-        <label class="pick" style="margin-top:20px"><input type="checkbox" id="home" ${st.form.home ? 'checked' : ''}><span class="box"><span><span class="t">Home service</span><br><span class="d">${esc(CFG.homeServiceNote)}</span></span></span></label>
+        <label class="pick" style="margin-top:20px"><input type="checkbox" id="home" ${st.form.home ? 'checked' : ''}><span class="box"><span><span class="t">Home service</span><br><span class="d">${esc(CFG.homeServiceNote)}</span></span><span class="p">${CFG.homeServiceFee ? '+' + peso(CFG.homeServiceFee) : ''}</span></span></label>
         <div class="err" id="err"></div>
         <div class="summary"><div><div class="muted small">Estimated total</div><b style="font-size:1.25rem">${peso(total())}</b></div><button class="btn primary" id="next">Choose date</button></div>`;
     } else if (st.step === 2) {
@@ -167,6 +170,9 @@ function pageBook() {
         <div class="row"><div><label for="make">Car make &amp; model</label><input id="make" placeholder="e.g. Toyota Vios" value="${esc(f.make || '')}"></div><div><label for="plate">Plate no. (optional)</label><input id="plate" style="text-transform:uppercase" value="${esc(f.plate || '')}"></div></div>
         ${st.form.home ? `<label for="address">Home service address</label><textarea id="address" required>${esc(f.address || '')}</textarea>` : ''}
         <label for="notes">Notes (optional)</label><textarea id="notes" placeholder="Scratches, heavy dirt, pet hair…">${esc(f.notes || '')}</textarea>
+        <label for="promo">Promo code (optional)</label>
+        <div class="row" style="flex-wrap:nowrap"><input id="promo" autocomplete="off" style="text-transform:uppercase" value="${esc(f.promo || '')}"><button type="button" class="btn" id="applypromo" style="flex:0 0 auto">Apply</button></div>
+        <div class="muted small" id="promomsg">${st.promo ? 'Code ' + esc(st.promo.code) + ' applied: −' + peso(st.promo.discount) : ''}</div>
         <p class="muted small">By booking, you agree that our staff may call you about this booking. Keep your reference number to check your status anytime.</p>
         <div class="err" id="err"></div>
         <div class="summary"><button type="button" class="btn" id="back">Back</button><button class="btn primary" id="submit">Submit booking</button></div></form>`;
@@ -175,17 +181,23 @@ function pageBook() {
   }
 
   const err = (m) => { const e = $('#err'); if (e) e.textContent = m; };
-  const grab = () => { for (const k of ['name', 'phone', 'make', 'plate', 'address', 'notes']) { const el = $('#' + k); if (el) st.form[k] = el.value; } };
+  const grab = () => { for (const k of ['name', 'phone', 'make', 'plate', 'address', 'notes', 'promo']) { const el = $('#' + k); if (el) st.form[k] = el.value; } };
   app.onchange = (e) => {
     const t = e.target;
-    if (t.name === 'size') { st.size = t.value; draw(); }
-    if (t.name === 'svc') { t.checked ? st.ids.add(t.value) : st.ids.delete(t.value); st.time = ''; draw(); }
-    if (t.id === 'home') { st.form.home = t.checked; }
+    if (t.name === 'size') { st.size = t.value; st.promo = null; draw(); }
+    if (t.name === 'svc') { t.checked ? st.ids.add(t.value) : st.ids.delete(t.value); st.time = ''; st.promo = null; draw(); }
+    if (t.id === 'home') { st.form.home = t.checked; draw(); }
     if (t.id === 'date') { st.date = t.value; st.time = ''; if (st.date) loadSlots(); else draw(); }
   };
   app.onclick = async (e) => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.time) { st.time = t.dataset.time; draw(); }
+    if (t.id === 'applypromo') {
+      grab(); const code = (st.form.promo || '').trim();
+      if (!code) { st.promo = null; return draw(); }
+      try { st.promo = await api('/promo/check', { method: 'POST', body: { code, size: st.size, serviceIds: [...st.ids] } }); draw(); }
+      catch (ex) { st.promo = null; draw(); err(ex.message); }
+    }
     if (t.id === 'back') { grab(); st.step--; draw(); }
     if (t.id === 'next') {
       if (st.step === 1) { if (!st.size) return err('Please choose your vehicle size.'); if (!st.ids.size) return err('Please choose at least one service.'); st.step = 2; draw(); if (st.date) loadSlots(); }
@@ -197,7 +209,7 @@ function pageBook() {
     e.preventDefault(); grab();
     const btn = $('#submit'); btn.disabled = true;
     try {
-      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, notes: st.form.notes } });
+      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, notes: st.form.notes, promo: st.promo ? st.promo.code : '' } });
       localStorage.setItem('cgr_ref', r.ref);
       renderChrome();
       go('/track/' + r.ref + '?new=1');

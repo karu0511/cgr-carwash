@@ -11,6 +11,7 @@ const PAGES = [
   ['bookings', 'Bookings', '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'],
   ['walkin', 'Walk-ins', '<path d="M12 5v14M5 12h14"/>'],
   ['services', 'Services & Prices', '<path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.500 3-6 6-10z"/>'],
+  ['promos', 'Promo Codes', '<path d="M20 12l-8 8-9-9V3h8l9 9z"/><circle cx="7.500" cy="7.500" r="1"/>'],
   ['reports', 'Reports', '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>'],
   ['settings', 'Settings', '<circle cx="12" cy="12" r="3"/><path d="M19.400 15a1.700 1.700 0 0 0 .3 1.800l.1.1a2 2 0 1 1-2.800 2.800l-.1-.1a1.700 1.700 0 0 0-1.800-.3 1.700 1.700 0 0 0-1 1.500V21a2 2 0 1 1-4 0v-.1a1.700 1.700 0 0 0-1.100-1.500 1.700 1.700 0 0 0-1.800.3l-.1.1a2 2 0 1 1-2.800-2.800l.1-.1a1.700 1.700 0 0 0 .3-1.800 1.700 1.700 0 0 0-1.500-1H3a2 2 0 1 1 0-4h.1A1.700 1.700 0 0 0 4.600 9a1.700 1.700 0 0 0-.3-1.800l-.1-.1a2 2 0 1 1 2.800-2.800l.1.100a1.700 1.700 0 0 0 1.800.3H9a1.700 1.700 0 0 0 1-1.500V3a2 2 0 1 1 4 0v.1a1.700 1.700 0 0 0 1 1.500 1.700 1.700 0 0 0 1.800-.3l.1-.1a2 2 0 1 1 2.800 2.800l-.1.100a1.700 1.700 0 0 0-.3 1.800V9a1.700 1.700 0 0 0 1.500 1H21a2 2 0 1 1 0 4h-.1a1.700 1.700 0 0 0-1.500 1z"/>'],
 ];
@@ -54,7 +55,7 @@ function connect() {
     if (document.hidden) return;
     const before = JSON.stringify(COUNTS);
     await refreshCounts();
-    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|reports)/.test(location.hash) && !dlg.open) route(true);
+    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|promos|reports)/.test(location.hash) && !dlg.open) route(true);
   }, 20000);
   ES = { close: () => clearInterval(t) };
 }
@@ -124,7 +125,7 @@ async function route(silent) {
   const view = $('#view');
   const seq = ++routeSeq;
   try {
-    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, services: vServices, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
+    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
     if (seq !== routeSeq) return;
     if (html != null) { if (silent && document.activeElement && /input|textarea|select/i.test(document.activeElement.tagName)) return; view.innerHTML = html; }
   } catch (ex) {
@@ -343,6 +344,28 @@ async function vServices() {
   const sizes = ['S', 'M', 'L', 'XL'];
   return `<h1>Services &amp; prices</h1><form id="sf" class="card" style="overflow-x:auto"><table><thead><tr><th>Service</th>${sizes.map((s) => `<th>${s}</th>`).join('')}<th>Hours</th><th>Hidden</th></tr></thead><tbody>${services.map((s) => `<tr><td>${esc(s.name)}</td>${sizes.map((k) => `<td><input style="min-width:84px" type="number" min="0" name="p-${s.id}-${k}" value="${s.prices[k]}"></td>`).join('')}<td><input style="min-width:64px" type="number" min="1" name="h-${s.id}" value="${s.hours}"></td><td><input type="checkbox" name="off-${s.id}" ${s.disabled ? 'checked' : ''} style="width:20px;min-height:20px"></td></tr>`).join('')}</tbody></table><button class="btn primary" style="margin-top:14px">Save prices</button><p class="muted small">Hours = estimated duration used for slot availability. Changing prices does not change existing bookings.</p></form>`;
 }
+async function vPromos() {
+  const { promos } = await api('/admin/promos');
+  setTimeout(() => {
+    $('#pf').onsubmit = async (e) => {
+      e.preventDefault(); const f = new FormData(e.target);
+      try { await api('/admin/promos', { method: 'POST', body: Object.fromEntries(f) }); toast('Promo saved'); route(true); } catch (ex) { $('#pe').textContent = ex.message; }
+    };
+    $('#plist').onclick = async (e) => {
+      const b = e.target.closest('button[data-code]'); if (!b) return;
+      const code = b.dataset.code;
+      if (b.dataset.act === 'del' && !confirm('Delete ' + code + '?')) return;
+      await api('/admin/promos/' + code, { method: b.dataset.act === 'del' ? 'DELETE' : 'PUT' }); route(true);
+    };
+  });
+  return `<h1>Promo codes</h1>
+    <form id="pf" class="card stack" style="max-width:720px"><h3>New promo code</h3>
+      <div class="row"><div><label>Code</label><input name="code" placeholder="SUMMER10" style="text-transform:uppercase" required></div><div><label>Type</label><select name="type"><option value="percent">Percent off (%)</option><option value="amount">Peso off (₱)</option></select></div><div><label>Value</label><input type="number" name="value" min="1" step="any" required></div></div>
+      <div class="row"><div><label>Expires (optional)</label><input type="date" name="expires"></div><div><label>Max uses (0 = unlimited)</label><input type="number" name="maxUses" min="0" value="0"></div><div><label>Minimum spend ₱ (0 = none)</label><input type="number" name="minSpend" min="0" value="0"></div></div>
+      <div class="err" id="pe"></div><button class="btn primary">Save promo</button>
+      <p class="muted small">Saving an existing code updates it. The discount applies to services only, not the home service fee.</p></form>
+    <div class="card" id="plist" style="margin-top:16px;overflow-x:auto"><table><thead><tr><th>Code</th><th>Discount</th><th>Used</th><th>Expires</th><th>Min</th><th></th></tr></thead><tbody>${promos.map((p) => `<tr><td><b>${esc(p.code)}</b> ${p.active ? '' : '<span class="muted small">(off)</span>'}</td><td>${p.type === 'percent' ? p.value + '%' : peso(p.value)}</td><td>${p.used || 0}${p.maxUses ? ' / ' + p.maxUses : ''}</td><td>${p.expires || '—'}</td><td>${p.minSpend ? peso(p.minSpend) : '—'}</td><td><button class="btn" data-code="${esc(p.code)}" data-act="tog">${p.active ? 'Turn off' : 'Turn on'}</button> <button class="btn" data-code="${esc(p.code)}" data-act="del">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">No promo codes yet.</td></tr>'}</tbody></table></div>`;
+}
 async function vReports() {
   const q = new URLSearchParams(location.hash.split('?')[1] || '');
   const from = q.get('from') || todayStr().slice(0, 8) + '01', to = q.get('to') || '9999-12-31';
@@ -364,7 +387,7 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value }, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value }, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
@@ -379,7 +402,7 @@ async function vSettings() {
     <h3>Opening hours</h3>${days.map((d, i) => `<div class="row" style="align-items:center"><span style="min-width:100px;flex:0 0 100px">${d}</span><input type="time" name="o${i}" value="${s.hours[i].open}"><input type="time" name="c${i}" value="${s.hours[i].close}"><label class="chk" style="margin:0;flex:0 0 90px"><input type="checkbox" name="x${i}" ${s.hours[i].closed ? 'checked' : ''}> Closed</label></div>`).join('')}
     <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
     <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
-    <div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div>
+    <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
     <button class="btn primary">Save settings</button></form>
     <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;
 }

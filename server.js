@@ -304,6 +304,19 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+/* ---------- promo codes ---------- */
+const promoList = () => (db.promos = db.promos || []);
+const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20);
+function promoCheck(code, subtotal) {
+  const pr = promoList().find((x) => x.code === normCode(code));
+  if (!code || !pr || !pr.active) throw new Error('That promo code is not valid.');
+  if (pr.expires && tzNow().date > pr.expires) throw new Error('That promo code has expired.');
+  if (pr.maxUses > 0 && (pr.used || 0) >= pr.maxUses) throw new Error('That promo code has reached its limit.');
+  if (pr.minSpend > 0 && subtotal < pr.minSpend) throw new Error(`Minimum spend for this code is ₱${pr.minSpend}.`);
+  const raw = pr.type === 'percent' ? subtotal * pr.value / 100 : pr.value;
+  return { pr, discount: money(Math.min(Math.max(raw, 0), subtotal)) };
+}
+
 /* ---------- booking creation ---------- */
 function buildBooking(inp, byAdmin) {
   const size = SIZES.find((s) => s.id === inp.size) ? inp.size : null;
@@ -323,7 +336,14 @@ function buildBooking(inp, byAdmin) {
   }
   const homeService = !!inp.homeService;
   const lines = svcs.map((s) => ({ desc: `${s.name} (${size})`, qty: 1, price: priceFor(s, size), kind: 'service' }));
-  if (homeService) lines.push({ desc: 'Home service fee (to be quoted by staff)', qty: 1, price: 0, kind: 'custom' });
+  const fee = Math.max(0, Number(db.settings.homeServiceFee) || 0);
+  const svcSubtotal = lines.reduce((a, l) => a + l.price * l.qty, 0);
+  if (homeService) lines.push({ desc: fee > 0 ? 'Home service fee' : 'Home service fee (to be quoted by staff)', qty: 1, price: fee, kind: 'custom' });
+  let discount = { type: 'amount', value: 0 }, promoCode = '';
+  if (inp.promo) {
+    const { pr, discount: amt } = promoCheck(inp.promo, svcSubtotal);
+    discount = { type: 'amount', value: amt }; promoCode = pr.code; pr.used = (pr.used || 0) + 1;
+  }
   return {
     ref: makeRef(), status: 'pending', createdAt: nowIso(), updatedAt: nowIso(),
     name, phone, email: clean(inp.email, 100),
@@ -332,7 +352,7 @@ function buildBooking(inp, byAdmin) {
     date, time, homeService, address: homeService ? clean(inp.address, 200) : '',
     customerNote: clean(inp.notes, 500), adminNote: '', publicNote: '', proposed: null,
     checklist: { called: false, details: false, payment: false }, contactLog: [], history: [],
-    invoice: { lines, discount: { type: 'amount', value: 0 }, vatPercent: db.settings.vatPercent || 0, payments: [], visible: true, notes: '', edited: false },
+    invoice: { lines, discount, promo: promoCode, vatPercent: db.settings.vatPercent || 0, payments: [], visible: true, notes: '', edited: false },
   };
 }
 
@@ -356,7 +376,7 @@ async function handle(req, res) {
   if (p === '/api/config' && m === 'GET') {
     return send(res, 200, {
       business: db.settings.business, timezone: db.settings.timezone, hours: db.settings.hours, sizes: SIZES,
-      services: db.services.filter((s) => !s.disabled), homeServiceNote: db.settings.homeServiceNote,
+      services: db.services.filter((s) => !s.disabled), homeServiceNote: db.settings.homeServiceNote, homeServiceFee: Number(db.settings.homeServiceFee) || 0,
     });
   }
   if (p === '/api/slots' && m === 'GET') {
@@ -365,6 +385,13 @@ async function handle(req, res) {
     const ids = (url.searchParams.get('services') || '').split(',');
     const hours = ids.map(findService).filter(Boolean).reduce((a, s) => a + s.hours, 0) || 1;
     return send(res, 200, { slots: daySlots(date, hours), hours });
+  }
+  if (p === '/api/promo/check' && m === 'POST') {
+    if (limited('promo:' + ip, 20, 600000)) return fail(res, 429, 'Too many attempts. Please wait a few minutes.');
+    const ids = Array.isArray(body.serviceIds) ? body.serviceIds : [];
+    const sub = ids.map(findService).filter(Boolean).reduce((a, s) => a + (priceFor(s, body.size) || 0), 0);
+    try { const r = promoCheck(body.code, sub); return send(res, 200, { code: r.pr.code, discount: r.discount }); }
+    catch (e) { return fail(res, 400, e.message); }
   }
   if (p === '/api/bookings' && m === 'POST') {
     if (limited('book:' + ip, 10, 3600000)) return fail(res, 429, 'Too many requests. Please try again later.');
@@ -451,6 +478,32 @@ async function handle(req, res) {
       return send(res, 200, adminView(b));
     }
   }
+  if (p === '/api/admin/promos' && m === 'GET') return send(res, 200, { promos: promoList() });
+  if (p === '/api/admin/promos' && m === 'POST') {
+    const code = normCode(body.code), value = Number(body.value);
+    if (code.length < 3) return fail(res, 400, 'Code must be at least 3 letters or numbers.');
+    if (!(value > 0)) return fail(res, 400, 'Enter a discount value.');
+    const type = body.type === 'percent' ? 'percent' : 'amount';
+    if (type === 'percent' && value > 100) return fail(res, 400, 'Percent cannot be over 100.');
+    const old = promoList().find((x) => x.code === code);
+    const pr = old || { code, used: 0 };
+    Object.assign(pr, {
+      type, value, active: body.active !== false,
+      expires: /^\d{4}-\d\d-\d\d$/.test(body.expires || '') ? body.expires : '',
+      maxUses: Math.max(0, Math.floor(Number(body.maxUses) || 0)), minSpend: Math.max(0, Number(body.minSpend) || 0),
+    });
+    if (!old) promoList().push(pr);
+    save();
+    return send(res, 200, { promos: promoList() });
+  }
+  let pm = /^\/api\/admin\/promos\/([A-Z0-9_-]+)$/.exec(p);
+  if (pm && (m === 'DELETE' || m === 'PUT')) {
+    const pr = promoList().find((x) => x.code === pm[1]);
+    if (!pr) return fail(res, 404, 'Code not found');
+    if (m === 'DELETE') db.promos = promoList().filter((x) => x !== pr); else pr.active = !pr.active;
+    save();
+    return send(res, 200, { promos: promoList() });
+  }
   if (p === '/api/admin/services' && m === 'GET') return send(res, 200, { services: db.services, sizes: SIZES });
   if (p === '/api/admin/services' && m === 'PUT') {
     if (!Array.isArray(body.services)) return fail(res, 400, 'Bad data');
@@ -476,6 +529,7 @@ async function handle(req, res) {
     if (n.bays >= 1) s.bays = Math.min(20, Math.floor(n.bays));
     if (Array.isArray(n.blackout)) s.blackout = n.blackout.filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).slice(0, 400);
     if (n.vatPercent >= 0) s.vatPercent = Math.min(100, Number(n.vatPercent));
+    if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
     save();
     return send(res, 200, { settings: s });

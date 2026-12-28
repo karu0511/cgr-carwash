@@ -97,6 +97,32 @@ async function flushDb(insert) {
   dbVersion++;
 }
 
+/* ---------- photo storage ---------- */
+const BUCKET = 'cgr-photos';
+const sbHeaders = () => ({ apikey: SB_KEY, ...(SB_KEY.startsWith('eyJ') ? { Authorization: 'Bearer ' + SB_KEY } : {}) });
+async function putPhoto(name, buf) {
+  if (!USE_SB) {
+    const dir = path.join(DATA_DIR, 'photos');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), buf);
+    return '/photos/' + name;
+  }
+  const up = () => fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${name}`, { method: 'POST', headers: { ...sbHeaders(), 'Content-Type': 'image/jpeg', 'x-upsert': 'true' }, body: buf });
+  let r = await up();
+  if (r.status === 404 || r.status === 400) {
+    await fetch(`${SB_URL}/storage/v1/bucket`, { method: 'POST', headers: { ...sbHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id: BUCKET, name: BUCKET, public: true }) });
+    r = await up();
+  }
+  if (!r.ok) throw new Error('Photo upload failed (' + r.status + '). ' + (await r.text()).slice(0, 120));
+  return `${SB_URL}/storage/v1/object/public/${BUCKET}/${name}`;
+}
+async function delPhoto(name) {
+  try {
+    if (!USE_SB) return fs.unlinkSync(path.join(DATA_DIR, 'photos', name));
+    await fetch(`${SB_URL}/storage/v1/object/${BUCKET}/${name}`, { method: 'DELETE', headers: sbHeaders() });
+  } catch { /* best effort */ }
+}
+
 /* ---------- admin account ---------- */
 function hashPw(pw, salt = crypto.randomBytes(16).toString('hex')) {
   return { salt, hash: crypto.scryptSync(pw, salt, 64).toString('hex') };
@@ -179,8 +205,8 @@ function sanitizeLines(lines) {
   })).filter((l) => l.desc);
 }
 
-function addHistory(b, text, by) {
-  b.history.push({ at: nowIso(), status: b.status, text, by: by || 'system' });
+function addHistory(b, text, by, pub) {
+  b.history.push({ at: nowIso(), status: b.status, text, by: by || 'system', ...(pub === false ? { public: false } : {}) });
   b.updatedAt = nowIso();
 }
 
@@ -222,6 +248,8 @@ function publicView(b) {
     createdAt: b.createdAt, updatedAt: b.updatedAt,
     timeline: b.history.filter((h) => h.public !== false).map((h) => ({ at: h.at, status: h.status })),
     invoiceVisible: b.invoice.visible,
+    pinned: !!b.geo, review: b.review || null,
+    photos: (b.photos || []).map((x) => ({ id: x.id, kind: x.kind, url: x.url })),
   };
   if (b.invoice.visible) {
     view.invoice = {
@@ -273,10 +301,11 @@ const send = (res, code, body, headers = {}) => {
   res.end(isJson ? JSON.stringify(body) : body);
 };
 const fail = (res, code, msg) => send(res, code, { error: msg });
-function readBody(req) {
+function readBody(req, max = 100000) {
   if (req.rawBody !== undefined) {
     return new Promise((resolve, reject) => {
       if (req.method === 'GET' || req.method === 'HEAD') return resolve({});
+      if (req.rawBody && req.rawBody.length > max) return reject(new Error('Too large'));
       try { resolve(req.rawBody ? JSON.parse(req.rawBody) : {}); } catch { reject(new Error('Bad JSON')); }
     });
   }
@@ -284,12 +313,12 @@ function readBody(req) {
     if (req.method === 'GET' || req.method === 'HEAD') return resolve({});
     if (!/application\/json/.test(req.headers['content-type'] || '')) return reject(new Error('Bad content type'));
     let s = '';
-    req.on('data', (c) => { s += c; if (s.length > 100000) { reject(new Error('Too large')); req.destroy(); } });
+    req.on('data', (c) => { s += c; if (s.length > max) { reject(new Error('Too large')); req.destroy(); } });
     req.on('end', () => { try { resolve(s ? JSON.parse(s) : {}); } catch { reject(new Error('Bad JSON')); } });
   });
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 function serveStatic(req, res, pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
   if (rel === '/admin') rel = '/admin.html';
@@ -303,6 +332,16 @@ function serveStatic(req, res, pathname) {
     res.end(data);
   });
 }
+
+/* ---------- spam protection ---------- */
+function normPhone(raw) {
+  let d = String(raw || '').replace(/\D/g, '');
+  if (d.startsWith('63')) d = '0' + d.slice(2);
+  else if (d.length === 10 && d[0] === '9') d = '0' + d;
+  return /^09\d{9}$/.test(d) ? d : null;
+}
+const samePhone = (a, b) => (normPhone(a) || String(a).replace(/\D/g, '')) === (normPhone(b) || String(b).replace(/\D/g, ''));
+const blockedPhones = () => (db.settings.blockedPhones = db.settings.blockedPhones || []);
 
 /* ---------- promo codes ---------- */
 const promoList = () => (db.promos = db.promos || []);
@@ -324,9 +363,18 @@ function buildBooking(inp, byAdmin) {
   const ids = Array.isArray(inp.serviceIds) ? [...new Set(inp.serviceIds)] : [];
   const svcs = ids.map(findService).filter(Boolean);
   if (!svcs.length) throw new Error('Choose at least one service.');
-  const name = clean(inp.name, 80), phone = clean(inp.phone, 30);
+  let name = clean(inp.name, 80), phone = clean(inp.phone, 30);
   if (name.length < 2) throw new Error('Please enter your name.');
   if (phone.replace(/\D/g, '').length < 7) throw new Error('Please enter a valid phone number.');
+  if (!byAdmin) {
+    const np = normPhone(phone);
+    if (!np) throw new Error('Please enter a valid Philippine mobile number (e.g. 0917 123 4567).');
+    phone = np;
+    if (/^(.)\1+$/.test(name.replace(/\s/g, '')) || !/[a-zA-Z]{2}/.test(name)) throw new Error('Please enter your real name.');
+    if (blockedPhones().includes(np)) throw new Error('Sorry, we cannot take online bookings from this number. Please call us.');
+    if (db.bookings.filter((b) => b.status === 'pending' && samePhone(b.phone, np)).length >= 2) throw new Error('You already have pending bookings. Please wait for our call, or track them with your reference number.');
+    if (tzNow().date > clean(inp.date, 10) || clean(inp.date, 10) > new Date(Date.now() + 120 * 864e5).toISOString().slice(0, 10)) throw new Error('Please choose a date within the next 4 months.');
+  }
   const date = clean(inp.date, 10), time = clean(inp.time, 5);
   if (!/^\d{4}-\d\d-\d\d$/.test(date) || !/^\d\d:\d\d$/.test(time)) throw new Error('Choose a date and time.');
   const hours = svcs.reduce((a, s) => a + s.hours, 0);
@@ -350,6 +398,8 @@ function buildBooking(inp, byAdmin) {
     vehicle: { make: clean(inp.make, 60), plate: clean(inp.plate, 15).toUpperCase() },
     size, serviceIds: svcs.map((s) => s.id), durationHours: hours,
     date, time, homeService, address: homeService ? clean(inp.address, 200) : '',
+    geo: homeService && inp.geo && Math.abs(Number(inp.geo.lat)) <= 90 && Math.abs(Number(inp.geo.lng)) <= 180 && inp.geo.lat !== '' && inp.geo.lng !== ''
+      ? { lat: Math.round(Number(inp.geo.lat) * 1e6) / 1e6, lng: Math.round(Number(inp.geo.lng) * 1e6) / 1e6 } : null,
     customerNote: clean(inp.notes, 500), adminNote: '', publicNote: '', proposed: null,
     checklist: { called: false, details: false, payment: false }, contactLog: [], history: [],
     invoice: { lines, discount, promo: promoCode, vatPercent: db.settings.vatPercent || 0, payments: [], visible: true, notes: '', edited: false },
@@ -364,12 +414,20 @@ async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: ${SB_URL}; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'`);
+
+  if (!USE_SB && /^\/photos\/[\w.-]+\.jpg$/.test(p)) {
+    return fs.readFile(path.join(DATA_DIR, 'photos', path.basename(p)), (err, data) => {
+      if (err) return fail(res, 404, 'Not found');
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+      res.end(data);
+    });
+  }
 
   if (!p.startsWith('/api/')) return serveStatic(req, res, p);
 
   let body;
-  try { body = await readBody(req); } catch (e) { return fail(res, 400, e.message); }
+  try { body = await readBody(req, /\/photos$/.test(p) ? 3500000 : 100000); } catch (e) { return fail(res, 400, e.message); }
   const m = req.method;
 
   /* --- public --- */
@@ -395,6 +453,7 @@ async function handle(req, res) {
   }
   if (p === '/api/bookings' && m === 'POST') {
     if (limited('book:' + ip, 10, 3600000)) return fail(res, 429, 'Too many requests. Please try again later.');
+    if (body.website) return send(res, 201, { ref: 'CGR-000000-0000' });
     try {
       const b = buildBooking(body, false);
       addHistory(b, 'Booking submitted', 'customer');
@@ -402,7 +461,7 @@ async function handle(req, res) {
       return send(res, 201, { ref: b.ref });
     } catch (e) { return fail(res, 400, e.message); }
   }
-  let t = /^\/api\/track\/([A-Z0-9-]+)(\/(cancel|accept|stream))?$/i.exec(p);
+  let t = /^\/api\/track\/([A-Z0-9-]+)(\/(cancel|accept|stream|review))?$/i.exec(p);
   if (t) {
     if (limited('track:' + ip, 60, 60000)) return fail(res, 429, 'Too many lookups. Please wait a minute.');
     const b = db.bookings.find((x) => x.ref === t[1].toUpperCase());
@@ -417,6 +476,15 @@ async function handle(req, res) {
       if (b.status !== 'reschedule' || !b.proposed) return fail(res, 409, 'No proposed time to accept.');
       b.date = b.proposed.date; b.time = b.proposed.time; b.proposed = null; b.status = 'approved';
       addHistory(b, 'Customer accepted new time', 'customer'); save(); emitBooking(b);
+      return send(res, 200, publicView(b));
+    }
+    if (t[3] === 'review' && m === 'POST') {
+      if (b.status !== 'completed') return fail(res, 409, 'You can leave a review once your service is done.');
+      if (b.review) return fail(res, 409, 'Thank you, you already reviewed this service.');
+      const rating = Math.round(Number(body.rating));
+      if (!(rating >= 1 && rating <= 5)) return fail(res, 400, 'Please choose 1 to 5 stars.');
+      b.review = { rating, comment: clean(body.comment, 500), at: nowIso() };
+      addHistory(b, `Customer review: ${rating}★`, 'customer', false); save();
       return send(res, 200, publicView(b));
     }
     return fail(res, 405, 'Method not allowed');
@@ -477,6 +545,38 @@ async function handle(req, res) {
       save(); emitBooking(b);
       return send(res, 200, adminView(b));
     }
+    if (m === 'DELETE') {
+      for (const ph of b.photos || []) await delPhoto(`${b.ref}-${ph.id}.jpg`);
+      db.bookings = db.bookings.filter((x) => x !== b);
+      save();
+      return send(res, 200, { ok: true });
+    }
+  }
+  let pm2 = /^\/api\/admin\/bookings\/([A-Z0-9-]+)\/photos(?:\/(\w+))?$/i.exec(p);
+  if (pm2) {
+    const b = db.bookings.find((x) => x.ref === pm2[1].toUpperCase());
+    if (!b) return fail(res, 404, 'Not found');
+    b.photos = b.photos || [];
+    if (m === 'POST' && !pm2[2]) {
+      const mt = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(body.data || ''));
+      if (!mt) return fail(res, 400, 'Please upload a photo.');
+      if (b.photos.length >= 8) return fail(res, 400, 'Maximum 8 photos per booking.');
+      const buf = Buffer.from(mt[1], 'base64');
+      if (buf.length > 2200000 || buf[0] !== 0xff || buf[1] !== 0xd8) return fail(res, 400, 'Photo is too large or not a JPEG.');
+      const id = crypto.randomBytes(5).toString('hex');
+      try {
+        const urlp = await putPhoto(`${b.ref}-${id}.jpg`, buf);
+        b.photos.push({ id, kind: body.kind === 'after' ? 'after' : 'before', url: urlp, at: nowIso() });
+      } catch (e) { return fail(res, 500, e.message); }
+      save();
+      return send(res, 200, adminView(b));
+    }
+    if (m === 'DELETE' && pm2[2]) {
+      const ph = b.photos.find((x) => x.id === pm2[2]);
+      if (ph) { await delPhoto(`${b.ref}-${ph.id}.jpg`); b.photos = b.photos.filter((x) => x !== ph); save(); }
+      return send(res, 200, adminView(b));
+    }
+    return fail(res, 405, 'Method not allowed');
   }
   if (p === '/api/admin/promos' && m === 'GET') return send(res, 200, { promos: promoList() });
   if (p === '/api/admin/promos' && m === 'POST') {
@@ -522,6 +622,7 @@ async function handle(req, res) {
   if (p === '/api/admin/settings' && m === 'PUT') {
     const s = db.settings, n = body.settings || {};
     if (n.business) for (const k of ['name', 'phone', 'address', 'facebook']) s.business[k] = clean(n.business[k], 160);
+    if (n.business && typeof n.business.mapLink === 'string') { const ml = clean(n.business.mapLink, 400); s.business.mapLink = /^https:\/\//i.test(ml) ? ml : ''; }
     if (n.hours) for (let d = 0; d < 7; d++) {
       const h = n.hours[d];
       if (h && /^\d\d:\d\d$/.test(h.open) && /^\d\d:\d\d$/.test(h.close) && toMin(h.open) < toMin(h.close)) s.hours[d] = { open: h.open, close: h.close, closed: !!h.closed };
@@ -529,6 +630,7 @@ async function handle(req, res) {
     if (n.bays >= 1) s.bays = Math.min(20, Math.floor(n.bays));
     if (Array.isArray(n.blackout)) s.blackout = n.blackout.filter((d) => /^\d{4}-\d\d-\d\d$/.test(d)).slice(0, 400);
     if (n.vatPercent >= 0) s.vatPercent = Math.min(100, Number(n.vatPercent));
+    if (typeof n.blockedPhones === 'string') s.blockedPhones = [...new Set(n.blockedPhones.split(/[,;\n]+/).map(normPhone).filter(Boolean))].slice(0, 500);
     if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
     save();
@@ -552,7 +654,9 @@ async function handle(req, res) {
       const h = b.time.slice(0, 2); byHour[h] = (byHour[h] || 0) + 1;
     }
     const live = inRange.filter((b) => !['declined', 'cancelled'].includes(b.status));
+    const rated = inRange.filter((b) => b.review);
     return send(res, 200, {
+      avgRating: rated.length ? Math.round(rated.reduce((a, b) => a + b.review.rating, 0) / rated.length * 10) / 10 : 0, reviewCount: rated.length,
       totalBookings: inRange.length, completed: done.length,
       cancelled: inRange.filter((b) => b.status === 'cancelled').length, declined: inRange.filter((b) => b.status === 'declined').length,
       revenueCollected: sum(inRange, (t2) => t2.paid), unpaidBalance: sum(live, (t2) => Math.max(t2.balance, 0)),

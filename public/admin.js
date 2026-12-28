@@ -234,14 +234,32 @@ async function vWalkin() {
 }
 
 /* ---------- booking detail ---------- */
-const TEMPLATES = {
-  approved: (b) => `CGR Carwash: Your booking ${b.ref} is APPROVED. Our staff will call you shortly to verify details and payment. Track: ${location.origin}/track/${b.ref}`,
-  confirmed: (b) => `CGR Carwash: Booking ${b.ref} is CONFIRMED for ${fmtDate(b.date)} ${fmtTime(b.time)}. See you!`,
-  reschedule: (b) => `CGR Carwash: We can't do ${b.ref} at that time. Please check suggested time: ${location.origin}/track/${b.ref}`,
-  declined: (b) => `CGR Carwash: Sorry, we cannot accommodate booking ${b.ref}. Please call us to rebook.`,
-  ready: (b) => `CGR Carwash: Your vehicle for ${b.ref} is ready for pickup.`,
+const QR = (b, S) => {
+  const biz = S.business || {}, link = `${location.origin}/track/${b.ref}`, nm = String(b.name).split(' ')[0];
+  const bal = Math.max(b.totals.balance, 0).toLocaleString('en-PH'), when = `${fmtDate(b.date)} ${fmtTime(b.time)}`;
+  const map = biz.mapLink || (biz.address ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(biz.address) : '');
+  const hi = `Hi ${nm}, this is CGR Carwash & Autodetailing. `;
+  return [
+    ['received', 'Booking received', ['pending'], `${hi}We received your booking ${b.ref}. Our staff will review it and call you soon. Track it here: ${link}`],
+    ['approved', 'Approved - will call', ['approved'], `${hi}Your booking ${b.ref} is APPROVED. Our staff will call you shortly to verify details and payment. Track: ${link}`],
+    ['confirmed', 'Confirmed', ['confirmed'], `${hi}Your booking ${b.ref} is CONFIRMED for ${when}. ${biz.address ? 'Location: ' + biz.address + '. ' : ''}${map ? 'Map: ' + map + ' ' : ''}See you!`],
+    ['reminder', 'Reminder', ['confirmed'], `${hi}Friendly reminder of your appointment ${when} (${b.ref}). Reply or call us if you need to reschedule.`],
+    ['payment', 'Payment / deposit', ['approved', 'confirmed', 'ready'], `${hi}Balance for ${b.ref} is ₱${bal}. We accept Cash, GCash, Maya and Card.`],
+    ['reschedule', 'Suggest new time', ['reschedule'], `${hi}We can't do ${b.ref} at that time. Please check our suggested time here: ${link}`],
+    ['declined', 'Cannot accommodate', ['declined'], `${hi}Sorry, we cannot accommodate booking ${b.ref}. Please call us${biz.phone ? ' at ' + biz.phone : ''} so we can help you rebook.`],
+    ['onway', 'Home service on the way', ['confirmed', 'in_service'], `${hi}Our team is on the way to your address for ${b.ref}. Please have the vehicle accessible. Thank you!`],
+    ['late', 'Running late', ['confirmed', 'in_service'], `${hi}Sorry, we are running a little late for ${b.ref}. Thank you for your patience!`],
+    ['inservice', 'Service started', ['in_service'], `${hi}We have started working on your vehicle (${b.ref}). We will message you once it's ready.`],
+    ['ready', 'Ready for pickup', ['ready'], `${hi}Your vehicle (${b.ref}) is ready for pickup. Balance: ₱${bal}.${map ? ' Map: ' + map : ''}`],
+    ['thanks', 'Thank you + review', ['completed'], `${hi}Thank you for choosing us! We'd love your feedback. Rate your service here: ${link}`],
+    ['noshow', 'No-show follow up', ['cancelled'], `${hi}We missed you for ${b.ref} on ${when}. Would you like to rebook? Just reply or call us.`],
+    ['faq-hours', 'FAQ: hours & location', [], `We are open ${Object.values(S.hours || {}).find((h) => !h.closed) ? `${fmtTime(Object.values(S.hours).find((h) => !h.closed).open)} - ${fmtTime(Object.values(S.hours).find((h) => !h.closed).close)}` : 'by schedule'}. ${biz.address ? 'Address: ' + biz.address + '. ' : ''}${map ? 'Map: ' + map : ''}`],
+    ['faq-pay', 'FAQ: payment', [], 'We accept Cash, GCash, Maya, Card and Bank Transfer. Our staff will confirm the final amount after checking your vehicle.'],
+    ['faq-time', 'FAQ: how long', [], 'Service time depends on your vehicle size and package, usually 1 to 4 hours. We will confirm when you book.'],
+    ['faq-home', 'FAQ: home service', [], `Yes, we offer home service${S.homeServiceFee ? ' with a fee of ₱' + S.homeServiceFee : ''}. Please share your address and pin your location when booking.`],
+  ];
 };
-let INV = null;
+let INV = null, QRS = null;
 function calcTotals(inv) {
   const sub = inv.lines.reduce((a, l) => a + l.qty * l.price, 0);
   let d = inv.discount.type === 'percent' ? sub * inv.discount.value / 100 : +inv.discount.value || 0;
@@ -265,12 +283,17 @@ async function vBooking(ref) {
   INV = JSON.parse(JSON.stringify(b.invoice));
   const t = b.totals, phone = esc(b.phone);
   const flow = { pending: [['approved', 'Approve', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], approved: [['confirmed', 'Confirm booking', 1], ['propose', 'Propose time'], ['declined', 'Decline', 0, 1]], confirmed: [['in_service', 'Start service', 1]], in_service: [['ready', 'Mark ready', 1]], ready: [['completed', 'Complete', 1]], reschedule: [['approved', 'Approve original time'], ['declined', 'Decline', 0, 1]] }[b.status] || [];
-  const tpl = ['approved', 'confirmed', 'reschedule', 'declined', 'ready'];
+  const S = (await api('/admin/settings')).settings;
+  QRS = QR(b, S);
+  const rec = QRS.find((q) => q[2].includes(b.status)) || QRS[0];
+  const sorted = [rec, ...QRS.filter((q) => q !== rec)];
+  const photoGrid = (k) => (b.photos || []).filter((p) => p.kind === k).map((p) => `<div class="ph"><img src="${esc(p.url)}" alt="${k}"><button class="btn sm" data-delph="${p.id}" aria-label="Delete photo">✕</button></div>`).join('');
+  const tpl = null;
   return `<div data-ref="${b.ref}" data-status="${b.status}" id="bd"><a class="muted small" href="#/bookings">‹ All bookings</a>
     <div class="row" style="align-items:center;justify-content:space-between;margin-top:6px"><div><h1 style="margin:0">${esc(b.name)}</h1><div class="muted">${esc(b.ref)} ${badge(b.status)}</div></div>
     <div style="flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap">${flow.map(([s, l, p, d]) => `<button class="btn ${p ? 'primary' : ''} ${d ? 'danger' : ''}" data-st="${s}">${l}</button>`).join('')}</div></div>
     <div class="cols" style="margin-top:18px"><div class="stack">
-      <div class="card"><h3>Customer &amp; schedule</h3><dl class="kv"><dt>Phone</dt><dd>${phone}</dd>${b.email ? `<dt>Email</dt><dd>${esc(b.email)}</dd>` : ''}<dt>Vehicle</dt><dd>${esc([b.vehicle.make, b.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${b.size})</dd><dt>Schedule</dt><dd>${fmtDate(b.date)} · ${fmtTime(b.time)} · ~${b.durationHours}h</dd>${b.proposed ? `<dt>Proposed</dt><dd>${fmtDate(b.proposed.date)} ${fmtTime(b.proposed.time)}</dd>` : ''}${b.homeService ? `<dt>Home service</dt><dd>${esc(b.address || '—')}</dd>` : ''}${b.customerNote ? `<dt>Customer note</dt><dd>${esc(b.customerNote)}</dd>` : ''}</dl>
+      <div class="card"><h3>Customer &amp; schedule</h3><dl class="kv"><dt>Phone</dt><dd>${phone}</dd>${b.email ? `<dt>Email</dt><dd>${esc(b.email)}</dd>` : ''}<dt>Vehicle</dt><dd>${esc([b.vehicle.make, b.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${b.size})</dd><dt>Schedule</dt><dd>${fmtDate(b.date)} · ${fmtTime(b.time)} · ~${b.durationHours}h</dd>${b.proposed ? `<dt>Proposed</dt><dd>${fmtDate(b.proposed.date)} ${fmtTime(b.proposed.time)}</dd>` : ''}${b.homeService ? `<dt>Home service</dt><dd>${esc(b.address || '—')}${b.geo ? `<br><a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${b.geo.lat},${b.geo.lng}">📍 Open pinned location</a>` : '<br><span class="muted small">No pin shared, search the address</span>'}</dd>` : ''}${b.customerNote ? `<dt>Customer note</dt><dd>${esc(b.customerNote)}</dd>` : ''}</dl>
         <div class="row" style="margin-top:14px"><a class="btn" href="tel:${phone}">📞 Call</a><a class="btn" href="sms:${phone}">💬 SMS</a>${b.email ? `<a class="btn" href="mailto:${esc(b.email)}">✉ Email</a>` : ''}<button class="btn" data-resched>Change date/time</button></div></div>
       <div class="card"><h3>Invoice <span class="tag">${t.payStatus}</span></h3>${invEditor()}
         <h3 style="margin-top:22px">Payments</h3>${b.invoice.payments.map((p, i) => `<div class="row" style="align-items:center"><span>${peso(p.amount)} · ${esc(p.method)} · ${fmtDate(p.date)}</span><button class="btn sm" style="flex:0 0 auto" data-rp="${i}">Remove</button></div>`).join('') || '<p class="muted small">No payments yet.</p>'}
@@ -281,10 +304,18 @@ async function vBooking(ref) {
       <div class="card"><h3>Verification call</h3>${[['called', 'Called customer'], ['details', 'Details confirmed'], ['payment', 'Payment arranged']].map(([k, l]) => `<label class="chk"><input type="checkbox" data-ck="${k}" ${b.checklist[k] ? 'checked' : ''}> ${l}</label>`).join('')}
         <label>Contact log</label>${b.contactLog.map((c) => `<p class="small"><span class="muted">${fmtStamp(c.at)} · ${esc(c.by)}</span><br>${esc(c.text)}</p>`).join('')}
         <div class="row" style="flex-wrap:nowrap"><input id="logt" placeholder="e.g. Called 2:15 PM, confirmed"><button class="btn" data-log style="flex:0 0 auto">Add</button></div></div>
-      <div class="card"><h3>Message helper</h3><p class="muted small">Nothing is sent automatically. Copy or open in your own SMS app.</p>
-        ${tpl.map((k) => `<div class="row" style="align-items:center;margin-bottom:6px"><span style="text-transform:capitalize">${k}</span><div style="flex:0 0 auto;display:flex;gap:6px"><button class="btn sm" data-tpl="${k}">Copy</button><a class="btn sm" href="sms:${phone}?body=${encodeURIComponent(TEMPLATES[k](b))}">SMS</a></div></div>`).join('')}</div>
+      <div class="card"><h3>Quick replies</h3><p class="muted small">Pick a reply, edit if needed, then send. Nothing is sent automatically.</p>
+        <select id="qrsel">${sorted.map((q, i) => `<option value="${q[0]}">${i === 0 ? '★ Recommended: ' : ''}${q[1]}</option>`).join('')}</select>
+        <textarea id="qrtxt" rows="5" style="margin-top:8px">${esc(rec[3])}</textarea>
+        <div class="row" style="margin-top:8px"><button class="btn sm" data-qrcopy>Copy</button><a class="btn sm" id="qrsms" href="sms:${phone}?body=${encodeURIComponent(rec[3])}">SMS</a>${b.email ? `<a class="btn sm" id="qrmail" href="mailto:${esc(b.email)}?subject=${encodeURIComponent('CGR Carwash ' + b.ref)}&body=${encodeURIComponent(rec[3])}">Email</a>` : ''}</div></div>
+      <div class="card"><h3>Before &amp; after photos</h3>
+        <div class="muted small">Before</div><div class="photos">${photoGrid('before') || '<span class="muted small">None</span>'}</div>
+        <div class="muted small" style="margin-top:8px">After</div><div class="photos">${photoGrid('after') || '<span class="muted small">None</span>'}</div>
+        <div class="row" style="margin-top:10px"><label class="btn sm">+ Before<input type="file" accept="image/*" data-up="before" hidden></label><label class="btn sm">+ After<input type="file" accept="image/*" data-up="after" hidden></label></div></div>
+      ${b.review ? `<div class="card"><h3>Customer review</h3><div class="stars on">${'★'.repeat(b.review.rating)}${'☆'.repeat(5 - b.review.rating)}</div>${b.review.comment ? `<p>${esc(b.review.comment)}</p>` : ''}</div>` : ''}
       <div class="card"><h3>Internal note</h3><textarea id="inote">${esc(b.adminNote)}</textarea><button class="btn sm" data-note style="margin-top:8px">Save note</button>
-        <label>Set status manually</label><select id="stsel">${Object.entries(STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${b.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <label>Set status manually</label><select id="stsel">${Object.entries(STATUS_LABEL).map(([k, l]) => `<option value="${k}" ${b.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="btn sm danger" data-delbooking style="margin-top:14px">🗑 Delete booking</button></div>
       <div class="card"><h3>History</h3>${b.history.slice().reverse().map((h) => `<p class="small"><span class="muted">${fmtStamp(h.at)} · ${esc(h.by)}</span><br>${esc(h.text)}</p>`).join('')}</div>
     </div></div></div>`;
 }
@@ -308,12 +339,47 @@ document.addEventListener('click', async (e) => {
   }
   const l = t.closest('[data-log]'); if (l) { const v = $('#logt').value; if (v.trim()) go({ action: 'log', text: v }); }
   if (t.closest('[data-note]')) go({ action: 'note', text: $('#inote').value }, 'Saved');
-  const tp = t.closest('[data-tpl]'); if (tp) { const b = await api('/admin/bookings/' + ref); copy(TEMPLATES[tp.dataset.tpl](b)); }
+  if (t.closest('[data-qrcopy]')) copy($('#qrtxt').value);
+  if (t.closest('[data-delbooking]') && confirm(`Permanently delete booking ${ref}? This cannot be undone. (To keep a record, cancel it instead.)`)) {
+    try { await api('/admin/bookings/' + ref, { method: 'DELETE' }); toast('Booking deleted'); refreshCounts(); location.hash = '#/bookings'; } catch (ex) { toast(ex.message); }
+    return;
+  }
+  const dp = t.closest('[data-delph]');
+  if (dp && confirm('Delete this photo?')) { try { await api(`/admin/bookings/${ref}/photos/${dp.dataset.delph}`, { method: 'DELETE' }); route(); } catch (ex) { toast(ex.message); } }
   if (t.closest('[data-pay]')) go({ action: 'payment', amount: $('#pamt').value, method: $('#pmeth').value }, 'Payment recorded');
   const rp = t.closest('[data-rp]'); if (rp && confirm('Remove this payment?')) go({ action: 'removePayment', index: +rp.dataset.rp });
   if (t.closest('[data-addline]')) { INV.lines.push({ desc: 'Custom charge', qty: 1, price: 0, kind: 'custom' }); $('#inv').outerHTML = invEditor(); }
   const rl = t.closest('[data-rl]'); if (rl) { INV.lines.splice(+rl.dataset.rl, 1); $('#inv').outerHTML = invEditor(); }
   if (t.closest('[data-saveinv]')) go({ action: 'invoice', lines: INV.lines, discount: INV.discount, vatPercent: INV.vatPercent, visible: INV.visible, notes: INV.notes }, 'Invoice saved');
+});
+function shrinkImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), u = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      resolve(c.toDataURL('image/jpeg', 0.75));
+    };
+    img.onerror = () => reject(new Error('Could not read that image.'));
+    img.src = u;
+  });
+}
+document.addEventListener('change', async (e) => {
+  const bd = e.target.closest('#bd'); if (!bd) return;
+  const ref = bd.dataset.ref, t = e.target;
+  if (t.id === 'qrsel') {
+    const q = QRS.find((x) => x[0] === t.value); $('#qrtxt').value = q[3];
+  }
+  if (t.dataset.up && t.files[0]) {
+    try { toast('Uploading…'); await api(`/admin/bookings/${ref}/photos`, { method: 'POST', body: { kind: t.dataset.up, data: await shrinkImage(t.files[0]) } }); toast('Photo added'); route(); } catch (ex) { toast(ex.message); }
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'qrtxt') return;
+  const v = encodeURIComponent(e.target.value), s = $('#qrsms'), m = $('#qrmail');
+  if (s) s.href = s.href.split('?')[0] + '?body=' + v;
+  if (m) m.href = m.href.split('&body=')[0] + '&body=' + v;
 });
 document.addEventListener('change', (e) => {
   const bd = e.target.closest('#bd'); if (!bd) return;
@@ -373,7 +439,7 @@ async function vReports() {
   const max = Math.max(1, ...r.byService.map((s) => s.count));
   const maxH = Math.max(1, ...r.byHour.map((s) => s.count));
   return `<h1>Reports</h1><form class="row" id="rf" style="margin-bottom:16px;align-items:end"><div><label>From</label><input type="date" name="from" value="${from}"></div><div><label>To</label><input type="date" name="to" value="${to === '9999-12-31' ? '' : to}"></div><button class="btn" style="flex:0 0 auto">Apply</button></form>
-    <div class="stats"><div class="card stat"><span class="muted small">Bookings</span><b>${r.totalBookings}</b></div><div class="card stat"><span class="muted small">Completed</span><b>${r.completed}</b></div><div class="card stat"><span class="muted small">Collected</span><b>${peso(r.revenueCollected)}</b></div><div class="card stat"><span class="muted small">Unpaid balance</span><b>${peso(r.unpaidBalance)}</b></div><div class="card stat"><span class="muted small">Discounts given</span><b>${peso(r.discounts)}</b></div><div class="card stat"><span class="muted small">Cancelled / declined</span><b>${r.cancelled} / ${r.declined}</b></div></div>
+    <div class="stats"><div class="card stat"><span class="muted small">Bookings</span><b>${r.totalBookings}</b></div><div class="card stat"><span class="muted small">Completed</span><b>${r.completed}</b></div><div class="card stat"><span class="muted small">Collected</span><b>${peso(r.revenueCollected)}</b></div><div class="card stat"><span class="muted small">Unpaid balance</span><b>${peso(r.unpaidBalance)}</b></div><div class="card stat"><span class="muted small">Discounts given</span><b>${peso(r.discounts)}</b></div><div class="card stat"><span class="muted small">Cancelled / declined</span><b>${r.cancelled} / ${r.declined}</b></div><div class="card stat"><span class="muted small">Rating</span><b>${r.reviewCount ? '★ ' + r.avgRating + ' (' + r.reviewCount + ')' : '—'}</b></div></div>
     <div class="cols"><div class="card"><h3>Most booked</h3>${r.byService.map((s) => `<p class="small" style="margin-bottom:2px">${esc(s.name)} · ${s.count}</p><div class="bar"><i style="width:${s.count / max * 100}%"></i></div>`).join('') || '<p class="muted">No data</p>'}</div>
     <div class="card"><h3>Busy hours</h3>${r.byHour.map((s) => `<p class="small" style="margin-bottom:2px">${fmtTime(s.hour)} · ${s.count}</p><div class="bar"><i style="width:${s.count / maxH * 100}%"></i></div>`).join('') || '<p class="muted">No data</p>'}</div></div>`;
 }
@@ -387,7 +453,7 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value }, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
@@ -399,12 +465,15 @@ async function vSettings() {
     <div><label>Name</label><input name="bname" value="${esc(s.business.name)}"></div>
     <div class="row"><div><label>Phone (shown to customers)</label><input name="bphone" value="${esc(s.business.phone)}"></div><div><label>Facebook / Messenger link</label><input name="bfb" value="${esc(s.business.facebook)}"></div></div>
     <div><label>Address</label><input name="baddr" value="${esc(s.business.address)}"></div>
+    <div><label>Google Maps pin link (open Google Maps, find your shop, Share, Copy link)</label><input name="bmap" placeholder="https://maps.app.goo.gl/..." value="${esc(s.business.mapLink || '')}"></div>
     <h3>Opening hours</h3>${days.map((d, i) => `<div class="row" style="align-items:center"><span style="min-width:100px;flex:0 0 100px">${d}</span><input type="time" name="o${i}" value="${s.hours[i].open}"><input type="time" name="c${i}" value="${s.hours[i].close}"><label class="chk" style="margin:0;flex:0 0 90px"><input type="checkbox" name="x${i}" ${s.hours[i].closed ? 'checked' : ''}> Closed</label></div>`).join('')}
     <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
     <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
     <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
+    <div><label>Blocked phone numbers (fake bookers, separated by comma or space)</label><textarea name="blocked">${esc((s.blockedPhones || []).join(', '))}</textarea></div>
     <button class="btn primary">Save settings</button></form>
     <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;
 }
 
 boot();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

@@ -45,7 +45,7 @@ function renderChrome() {
     ${ref ? `<a href="/track/${esc(ref)}" data-link>My booking · ${esc(ref)}</a>` : ''}
     <hr style="border:0;border-top:1px solid var(--line);width:100%">
     ${CFG.business.phone ? `<a href="tel:${esc(CFG.business.phone)}">Call ${esc(CFG.business.phone)}</a>` : ''}
-    ${CFG.business.address ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(CFG.business.address)}">Get directions</a>` : ''}
+    ${dirUrl() ? `<a target="_blank" rel="noopener" href="${esc(dirUrl())}">Get directions</a>` : ''}
     ${CFG.business.facebook ? `<a target="_blank" rel="noopener" href="${esc(CFG.business.facebook)}">Message us on Facebook</a>` : ''}</div>`;
   $('#foot').innerHTML = `<div>© ${new Date().getFullYear()} ${esc(CFG.business.name)}${CFG.business.address ? ' · ' + esc(CFG.business.address) : ''}${CFG.business.phone ? ' · ' + esc(CFG.business.phone) : ''}</div>`;
   updateOpen();
@@ -119,7 +119,7 @@ function pageContact() {
   const b = CFG.business, days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   app.innerHTML = `<div class="narrow"><h1>Contact</h1><div class="card stack">
     ${b.phone ? `<p><b>Phone</b><br><a href="tel:${esc(b.phone)}">${esc(b.phone)}</a></p>` : ''}
-    ${b.address ? `<p><b>Address</b><br>${esc(b.address)}<br><a class="muted small" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(b.address)}">Get directions</a></p>` : ''}
+    ${dirUrl() ? `<p><b>Address</b><br>${esc(b.address || 'Open the pin below')}<br><a class="muted small" target="_blank" rel="noopener" href="${esc(dirUrl())}">📍 Open pin &amp; get directions</a></p>` : ''}
     ${b.facebook ? `<p><b>Facebook</b><br><a target="_blank" rel="noopener" href="${esc(b.facebook)}">${esc(b.facebook)}</a></p>` : ''}
     <div><b>Opening hours</b><table>${[1, 2, 3, 4, 5, 6, 0].map((d) => { const h = CFG.hours[d]; return `<tr><td>${days[d]}</td><td class="num">${h.closed ? 'Closed' : fmtTime(h.open) + ' – ' + fmtTime(h.close)}</td></tr>`; }).join('')}</table></div>
     ${!b.phone && !b.address ? '<p class="muted small">Contact details will appear here once the shop adds them in Admin → Settings.</p>' : ''}
@@ -129,7 +129,7 @@ function pageContact() {
 /* ---------- booking ---------- */
 function pageBook() {
   const pre = new URLSearchParams(location.search).get('s');
-  const st = { step: 1, ids: new Set(pre ? [pre] : []), size: '', date: '', time: '', slots: null, hours: 1, form: { home: false } };
+  const st = { step: 1, ids: new Set(pre ? [pre] : []), size: '', date: '', time: '', slots: null, hours: 1, geo: null, form: { home: false } };
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: CFG.timezone });
   const svcTotal = () => [...st.ids].reduce((a, id) => a + (st.size ? CFG.services.find((s) => s.id === id).prices[st.size] : 0), 0);
   const fee = () => (st.form.home ? CFG.homeServiceFee || 0 : 0);
@@ -168,7 +168,9 @@ function pageBook() {
         <form id="f"><label for="name">Full name</label><input id="name" required autocomplete="name" value="${esc(f.name || '')}">
         <label for="phone">Mobile number</label><input id="phone" type="tel" required autocomplete="tel" inputmode="tel" value="${esc(f.phone || '')}">
         <div class="row"><div><label for="make">Car make &amp; model</label><input id="make" placeholder="e.g. Toyota Vios" value="${esc(f.make || '')}"></div><div><label for="plate">Plate no. (optional)</label><input id="plate" style="text-transform:uppercase" value="${esc(f.plate || '')}"></div></div>
-        ${st.form.home ? `<label for="address">Home service address</label><textarea id="address" required>${esc(f.address || '')}</textarea>` : ''}
+        ${st.form.home ? `<label for="address">Home service address</label><textarea id="address" required>${esc(f.address || '')}</textarea>
+        <div class="row" style="flex-wrap:nowrap;align-items:center;margin-top:8px"><button type="button" class="btn" id="pinme" style="flex:0 0 auto">📍 Pin my location</button><span class="muted small" id="pinmsg">${st.geo ? 'Pinned ✓ ' + st.geo.lat.toFixed(5) + ', ' + st.geo.lng.toFixed(5) : 'Tap to share your exact location so we can find you.'}</span></div>` : ''}
+        <div style="position:absolute;left:-9999px" aria-hidden="true"><input id="website" tabindex="-1" autocomplete="off"></div>
         <label for="notes">Notes (optional)</label><textarea id="notes" placeholder="Scratches, heavy dirt, pet hair…">${esc(f.notes || '')}</textarea>
         <label for="promo">Promo code (optional)</label>
         <div class="row" style="flex-wrap:nowrap"><input id="promo" autocomplete="off" style="text-transform:uppercase" value="${esc(f.promo || '')}"><button type="button" class="btn" id="applypromo" style="flex:0 0 auto">Apply</button></div>
@@ -192,6 +194,14 @@ function pageBook() {
   app.onclick = async (e) => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.time) { st.time = t.dataset.time; draw(); }
+    if (t.id === 'pinme') {
+      grab(); t.disabled = true; $('#pinmsg').textContent = 'Getting your location…';
+      if (!navigator.geolocation) { t.disabled = false; $('#pinmsg').textContent = 'Location is not supported. Please type your full address.'; return; }
+      navigator.geolocation.getCurrentPosition(
+        (p) => { st.geo = { lat: p.coords.latitude, lng: p.coords.longitude }; draw(); },
+        () => { t.disabled = false; $('#pinmsg').textContent = 'Could not get location. Allow location access, or type your full address.'; },
+        { enableHighAccuracy: true, timeout: 15000 });
+    }
     if (t.id === 'applypromo') {
       grab(); const code = (st.form.promo || '').trim();
       if (!code) { st.promo = null; return draw(); }
@@ -209,7 +219,7 @@ function pageBook() {
     e.preventDefault(); grab();
     const btn = $('#submit'); btn.disabled = true;
     try {
-      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, notes: st.form.notes, promo: st.promo ? st.promo.code : '' } });
+      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, geo: st.form.home ? st.geo : null, website: ($('#website') || {}).value || '', notes: st.form.notes, promo: st.promo ? st.promo.code : '' } });
       localStorage.setItem('cgr_ref', r.ref);
       renderChrome();
       go('/track/' + r.ref + '?new=1');
@@ -229,10 +239,34 @@ function pageTrackSearch() {
     ${ref ? `<a class="card" style="display:block;margin-top:14px" href="/track/${esc(ref)}" data-link><span class="muted small">Your last booking</span><br><b>${esc(ref)}</b></a>` : ''}</div>`;
 }
 
+function dirUrl() {
+  const b = (CFG && CFG.business) || {};
+  if (b.mapLink) return b.mapLink;
+  return b.address ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(b.address) : '';
+}
+
 async function pageTrack(ref, isNew) {
   app.innerHTML = '<p class="muted center">Loading…</p>';
-  let v;
-  const load = async () => { v = await api('/track/' + encodeURIComponent(ref)); localStorage.setItem('cgr_ref', v.ref); draw(); };
+  let v, last = '', stars = 0;
+  const load = async () => {
+    v = await api('/track/' + encodeURIComponent(ref)); localStorage.setItem('cgr_ref', v.ref);
+    const j = JSON.stringify(v);
+    if (j !== last) { last = j; draw(); }
+  };
+  const photosHtml = () => {
+    const ph = v.photos || [];
+    if (!ph.length) return '';
+    const grp = (k, l) => { const x = ph.filter((p) => p.kind === k); return x.length ? `<div class="muted small" style="margin:10px 0 6px">${l}</div><div class="photos">${x.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener"><img src="${esc(p.url)}" alt="${l} photo" loading="lazy"></a>`).join('')}</div>` : ''; };
+    return `<div class="card"><b>Before &amp; after</b>${grp('before', 'Before')}${grp('after', 'After')}</div>`;
+  };
+  const reviewHtml = () => {
+    if (v.status !== 'completed') return '';
+    if (v.review) return `<div class="card center"><b>Thanks for your review!</b><div class="stars on">${'★'.repeat(v.review.rating)}${'☆'.repeat(5 - v.review.rating)}</div>${v.review.comment ? `<p class="muted">“${esc(v.review.comment)}”</p>` : ''}</div>`;
+    return `<div class="card center"><b>Rate your service</b><p class="muted small">How was your visit?</p>
+      <div class="stars" id="stars">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-star="${n}" aria-label="${n} stars" class="${n <= stars ? 'on' : ''}">★</button>`).join('')}</div>
+      <textarea id="rvc" placeholder="Comments (optional)" maxlength="500"></textarea>
+      <button class="btn primary" data-do="review" style="margin-top:10px">Submit review</button></div>`;
+  };
   const draw = () => {
     const idx = FLOW.findIndex(([s]) => s === v.status);
     const off = ['declined', 'cancelled', 'reschedule'].includes(v.status);
@@ -246,16 +280,24 @@ async function pageTrack(ref, isNew) {
         ${tl}
         <div class="callout"><b>${esc(v.statusText)}</b>${v.publicNote ? `<p>${esc(v.publicNote)}</p>` : ''}${['pending', 'approved'].includes(v.status) && phone ? `<p class="small muted">Questions? Call <a href="tel:${esc(phone)}" style="text-decoration:underline">${esc(phone)}</a></p>` : ''}</div>
         ${v.proposed ? `<div class="card" style="margin-top:14px"><b>Proposed new time</b><p>${fmtDate(v.proposed.date)} at ${fmtTime(v.proposed.time)}</p><div class="row"><button class="btn primary" data-do="accept">Accept new time</button><button class="btn" data-do="cancel">Cancel booking</button></div></div>` : ''}
-        <dl class="kv" style="margin-top:18px"><dt>Name</dt><dd>${esc(v.firstName)}</dd><dt>Schedule</dt><dd>${fmtDate(v.date)} · ${fmtTime(v.time)}</dd><dt>Vehicle</dt><dd>${esc([v.vehicle.make, v.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${v.size})</dd>${v.homeService ? '<dt>Location</dt><dd>Home service</dd>' : ''}</dl>
+        <dl class="kv" style="margin-top:18px"><dt>Name</dt><dd>${esc(v.firstName)}</dd><dt>Schedule</dt><dd>${fmtDate(v.date)} · ${fmtTime(v.time)}</dd><dt>Vehicle</dt><dd>${esc([v.vehicle.make, v.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${v.size})</dd>        ${v.homeService ? `<dt>Location</dt><dd>Home service ${v.pinned ? '· 📍 pinned ✓' : ''}</dd>` : `<dt>Location</dt><dd>${esc(CFG.business.address || 'Our shop')}${dirUrl() ? `<br><a class="muted small" target="_blank" rel="noopener" href="${esc(dirUrl())}">📍 Get directions</a>` : ''}</dd>`}</dl>
         ${['pending', 'approved'].includes(v.status) ? '<div class="no-print" style="margin-top:14px"><button class="btn sm danger" data-do="cancel">Cancel booking</button></div>' : ''}</div>
+              ${photosHtml()}${reviewHtml()}
       ${v.invoice ? invoiceHtml(v) : '<div class="card muted">Your invoice will appear here after our staff verify your booking.</div>'}
       <p class="muted small center no-print">Last updated ${fmtStamp(v.updatedAt)} · This page updates automatically.</p></div>`;
   };
   app.onclick = async (e) => {
     const c = e.target.closest('[data-copy]'); if (c) return copy(c.dataset.copy);
+    const sb = e.target.closest('[data-star]');
+    if (sb) { stars = +sb.dataset.star; document.querySelectorAll('#stars button').forEach((x) => x.classList.toggle('on', +x.dataset.star <= stars)); return; }
     const d = e.target.closest('[data-do]'); if (!d) return;
+    if (d.dataset.do === 'review') {
+      if (!stars) return toast('Please tap the stars first.');
+      try { v = await api(`/track/${ref}/review`, { method: 'POST', body: { rating: stars, comment: ($('#rvc') || {}).value || '' } }); last = JSON.stringify(v); draw(); toast('Thank you!'); } catch (ex) { toast(ex.message); }
+      return;
+    }
     if (d.dataset.do === 'cancel' && !confirm('Cancel this booking?')) return;
-    try { v = await api(`/track/${ref}/${d.dataset.do}`, { method: 'POST', body: {} }); draw(); } catch (ex) { toast(ex.message); }
+    try { v = await api(`/track/${ref}/${d.dataset.do}`, { method: 'POST', body: {} }); last = JSON.stringify(v); draw(); } catch (ex) { toast(ex.message); }
   };
   try { await load(); } catch (ex) {
     app.innerHTML = `<div class="narrow card center" style="margin:0 auto"><h2>Not found</h2><p class="muted">${esc(ex.message)}</p><p class="muted small">Check the reference number. It looks like CGR-250112-7K4P.</p><a class="btn" href="/track" data-link>Try again</a></div>`;

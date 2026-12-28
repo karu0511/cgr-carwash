@@ -21,3 +21,10 @@ No SMS/email is sent automatically; staff call customers manually.
 3. Deploy. Then set phone, address, hours, bays and VAT in Admin → Settings.
 
 The admin page and tracking page refresh by polling every 15–20 seconds.
+
+## Newer features
+- Promo codes, editable home service fee, itemized invoice
+- Anti-fake-booking: PH mobile validation, honeypot, max 2 pending per number, blocked numbers, 4-month date window
+- Map pins (shop link in Settings; customer 'Pin my location' for home service)
+- Quick replies for staff, customer reviews, before/after photos (Supabase Storage bucket cgr-photos, auto-created), installable admin PWA, delete booking
+

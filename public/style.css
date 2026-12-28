@@ -77,7 +77,7 @@ label{display:block;font-size:.875rem;color:var(--muted);margin:14px 0 6px}
 .footer{border-top:1px solid var(--line);padding:28px 0;color:var(--muted);font-size:.875rem}
 
 /* hero / services */
-.hero{padding:36px 0 12px;text-align:center}
+.hero{padding:48px 20px 40px;text-align:center;border-radius:16px;background:linear-gradient(rgba(11,11,12,.55),rgba(11,11,12,.8)),url(/img/detailing-bg.jpg) center/cover no-repeat;margin-top:8px}
 .hero .logo{width:min(320px,70vw);margin:0 auto 22px;display:block}
 .hero p.lead{color:var(--muted);font-size:1.1rem;max-width:520px;margin:0 auto 24px}
 .hero .actions{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}

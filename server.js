@@ -50,7 +50,13 @@ function seedDb() {
 }
 
 /* Storage: local JSON file, or Supabase (when SUPABASE_URL is set) for serverless hosting */
-const SB_URL = (process.env.SUPABASE_URL || '').trim() ? new URL(process.env.SUPABASE_URL.trim()).origin : '';
+function normUrl(v) {
+  v = String(v || '').trim();
+  if (!v) return '';
+  if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+  try { return new URL(v).origin; } catch { return ''; }
+}
+const SB_URL = normUrl(process.env.SUPABASE_URL);
 const SB_KEY = (process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SECRET_KEY || '').trim();
 const USE_SB = !!SB_URL;
 let db, dbVersion = 0, dirty = false, fileLoaded = false;

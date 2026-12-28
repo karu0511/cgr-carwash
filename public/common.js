@@ -53,7 +53,14 @@ function invoiceHtml(v) {
   const t = inv.totals;
   const title = { estimate: 'Estimate', invoice: 'Invoice', receipt: 'Paid receipt' }[inv.stage];
   const payBadge = { unpaid: 'Unpaid', partial: 'Partial payment', paid: 'Paid' }[t.payStatus];
+  const biz = (typeof CFG !== 'undefined' && CFG && CFG.business) || {};
   return `<div class="card" id="invoice">
+    <div class="print-only" style="margin-bottom:14px;border-bottom:1px solid #ccc;padding-bottom:10px">
+      <img src="/img/logo-full.png" alt="" style="height:60px;width:auto;filter:invert(1)">
+      <div><b>${esc(biz.name || 'CGR Carwash & Autodetailing')}</b></div>
+      <div class="small">${esc([biz.address, biz.phone].filter(Boolean).join(' · '))}</div>
+      <div class="small" style="margin-top:6px">Customer: ${esc(v.firstName)} · ${esc([v.vehicle.make, v.vehicle.plate].filter(Boolean).join(' ') || 'Vehicle')} · ${fmtDate(v.date)}</div>
+    </div>
     <div class="row" style="align-items:center;justify-content:space-between">
       <div><h2 style="margin:0">${title}</h2><div class="muted small">${esc(inv.number)}</div></div>
       <div style="flex:0 0 auto;text-align:right"><span class="tag">${payBadge}</span>${inv.edited && inv.stage !== 'estimate' || inv.edited ? ' <span class="tag">Updated by staff</span>' : ''}</div>

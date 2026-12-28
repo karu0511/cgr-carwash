@@ -237,6 +237,12 @@ function daySlots(date, durationHours, ignoreRef) {
 }
 
 /* ---------- views ---------- */
+function depositInfo(b, totals) {
+  const pct = Math.min(100, Math.max(0, Number(db.settings.depositPercent) || 0));
+  if (!pct) return null;
+  const amount = money(Math.ceil((totals.total * pct) / 100));
+  return { percent: pct, amount, paid: totals.paid >= amount, note: db.settings.depositNote || '' };
+}
 function publicView(b) {
   const totals = invoiceTotals(b.invoice);
   const finalStates = ['confirmed', 'in_service', 'ready', 'completed'];
@@ -248,7 +254,7 @@ function publicView(b) {
     createdAt: b.createdAt, updatedAt: b.updatedAt,
     timeline: b.history.filter((h) => h.public !== false).map((h) => ({ at: h.at, status: h.status })),
     invoiceVisible: b.invoice.visible,
-    pinned: !!b.geo, review: b.review || null,
+    pinned: !!b.geo, review: b.review || null, deposit: depositInfo(b, totals),
     photos: (b.photos || []).map((x) => ({ id: x.id, kind: x.kind, url: x.url })),
   };
   if (b.invoice.visible) {
@@ -261,7 +267,7 @@ function publicView(b) {
   }
   return view;
 }
-const adminView = (b) => ({ ...b, totals: invoiceTotals(b.invoice) });
+const adminView = (b) => { const totals = invoiceTotals(b.invoice); return { ...b, totals, deposit: depositInfo(b, totals) }; };
 
 /* ---------- realtime (clients poll; nothing to push) ---------- */
 const emitBooking = () => {};
@@ -663,6 +669,8 @@ async function handle(req, res) {
     if (n.vatPercent >= 0) s.vatPercent = Math.min(100, Number(n.vatPercent));
     if (typeof n.blockedPhones === 'string') s.blockedPhones = [...new Set(n.blockedPhones.split(/[,;\n]+/).map(normPhone).filter(Boolean))].slice(0, 500);
     if (typeof n.addons === 'string') s.addons = n.addons.split('\n').map((l) => l.split('|')).map(([d, p]) => ({ name: clean(d, 80), price: money(Math.max(-1e6, Math.min(1e6, Number(p) || 0))) })).filter((a) => a.name).slice(0, 40);
+    if (n.depositPercent >= 0) s.depositPercent = Math.min(100, Math.round(Number(n.depositPercent)));
+    if (typeof n.depositNote === 'string') s.depositNote = clean(n.depositNote, 300);
     if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
     save();
@@ -728,6 +736,9 @@ function applyAction(b, body, who) {
     addHistory(b, `Rescheduled to ${body.date} ${body.time}`, who);
   } else if (a === 'checklist') {
     for (const k of ['called', 'details', 'payment']) if (k in body) b.checklist[k] = !!body[k];
+    b.updatedAt = nowIso();
+  } else if (a === 'reminded') {
+    b.reminded = body.value === false ? null : nowIso();
     b.updatedAt = nowIso();
   } else if (a === 'log') {
     const text = clean(body.text, 300);

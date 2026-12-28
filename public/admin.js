@@ -10,6 +10,7 @@ const PAGES = [
   ['calendar', 'Calendar', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
   ['bookings', 'Bookings', '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'],
   ['walkin', 'Walk-ins', '<path d="M12 5v14M5 12h14"/>'],
+  ['reminders', 'Reminders', '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.700 21a2 2 0 0 1-3.400 0"/>'],
   ['services', 'Services & Prices', '<path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.500 3-6 6-10z"/>'],
   ['promos', 'Promo Codes', '<path d="M20 12l-8 8-9-9V3h8l9 9z"/><circle cx="7.500" cy="7.500" r="1"/>'],
   ['reports', 'Reports', '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>'],
@@ -125,7 +126,7 @@ async function route(silent) {
   const view = $('#view');
   const seq = ++routeSeq;
   try {
-    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
+    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
     if (seq !== routeSeq) return;
     if (html != null) { if (silent && document.activeElement && /input|textarea|select/i.test(document.activeElement.tagName)) return; view.innerHTML = html; }
   } catch (ex) {
@@ -177,6 +178,26 @@ async function vDashboard() {
     <div class="cols"><div><h3>Pending requests</h3><div class="blist">${pend.map((b) => rowHtml(b, true)).join('') || '<div class="card muted">No pending requests 🎉</div>'}</div></div>
     <div><h3>Today · ${fmtDate(today)}</h3><div class="blist">${tod.bookings.map((b) => rowHtml(b)).join('') || '<div class="card muted">Nothing scheduled today.</div>'}</div></div></div>`;
 }
+async function vReminders() {
+  const d = new Date(todayStr() + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1);
+  const tomorrow = d.toISOString().slice(0, 10);
+  const [a, b2] = await Promise.all([api('/admin/bookings?date=' + todayStr()), api('/admin/bookings?date=' + tomorrow)]);
+  const row = (b, label) => {
+    const msg = `Hi ${String(b.name).split(' ')[0]}, this is CGR Carwash & Autodetailing. Friendly reminder of your appointment ${label} ${fmtTime(b.time)} (${b.ref}). Reply or call us if you need to reschedule.`;
+    return `<div class="card" data-rem="${b.ref}"><div class="row" style="align-items:center;justify-content:space-between"><div><b>${esc(b.name)}</b> ${badge(b.status)}<div class="muted small">${fmtTime(b.time)} · ${esc(b.phone)} · ${esc(svcName(b))}</div></div>
+      <div style="flex:0 0 auto;display:flex;gap:6px;flex-wrap:wrap"><a class="btn sm" href="sms:${esc(b.phone)}?body=${encodeURIComponent(msg)}" data-remsent>💬 SMS</a><button class="btn sm" data-remcopy="${esc(msg)}">Copy</button><button class="btn sm ${b.reminded ? '' : 'primary'}" data-remdone="${b.ref}" data-v="${b.reminded ? 0 : 1}">${b.reminded ? '✓ Reminded (undo)' : 'Mark reminded'}</button></div></div></div>`;
+  };
+  const ok = (x) => x.bookings.filter((b) => ['approved', 'confirmed'].includes(b.status)).sort((p, q) => p.time.localeCompare(q.time));
+  const A = ok(a), B = ok(b2);
+  return `<h1>Reminders</h1><p class="muted">Send a reminder to customers with upcoming approved or confirmed bookings.</p>
+    <h3>Tomorrow · ${fmtDate(tomorrow)}</h3><div class="stack">${B.map((b) => row(b, 'tomorrow')).join('') || '<div class="card muted">None.</div>'}</div>
+    <h3 style="margin-top:24px">Today</h3><div class="stack">${A.map((b) => row(b, 'today')).join('') || '<div class="card muted">None.</div>'}</div>`;
+}
+document.addEventListener('click', async (e) => {
+  const c = e.target.closest('[data-remcopy]'); if (c) return copy(c.dataset.remcopy);
+  const d = e.target.closest('[data-remdone]');
+  if (d) { try { await act(d.dataset.remdone, { action: 'reminded', value: d.dataset.v === '1' }); route(); } catch (ex) { toast(ex.message); } }
+});
 async function vPending() {
   const r = await api('/admin/bookings?status=pending'); const c = await api('/admin/bookings?filter=callpending');
   COUNTS = r.counts; renderCounts();
@@ -244,7 +265,7 @@ const QR = (b, S) => {
     ['approved', 'Approved - will call', ['approved'], `${hi}Your booking ${b.ref} is APPROVED. Our staff will call you shortly to verify details and payment. Track: ${link}`],
     ['confirmed', 'Confirmed', ['confirmed'], `${hi}Your booking ${b.ref} is CONFIRMED for ${when}. ${biz.address ? 'Location: ' + biz.address + '. ' : ''}${map ? 'Map: ' + map + ' ' : ''}See you!`],
     ['reminder', 'Reminder', ['confirmed'], `${hi}Friendly reminder of your appointment ${when} (${b.ref}). Reply or call us if you need to reschedule.`],
-    ['payment', 'Payment / deposit', ['approved', 'confirmed', 'ready'], `${hi}Balance for ${b.ref} is ₱${bal}. We accept Cash, GCash, Maya and Card.`],
+    ['payment', 'Payment / deposit', ['approved', 'confirmed', 'ready'], `${hi}${b.deposit && !b.deposit.paid ? `To secure your slot for ${b.ref}, please send a deposit of ₱${b.deposit.amount.toLocaleString('en-PH')}.${b.deposit.note ? ' ' + b.deposit.note : ''} ` : ''}Balance for ${b.ref} is ₱${bal}. We accept Cash, GCash, Maya and Card.`],
     ['reschedule', 'Suggest new time', ['reschedule'], `${hi}We can't do ${b.ref} at that time. Please check our suggested time here: ${link}`],
     ['declined', 'Cannot accommodate', ['declined'], `${hi}Sorry, we cannot accommodate booking ${b.ref}. Please call us${biz.phone ? ' at ' + biz.phone : ''} so we can help you rebook.`],
     ['onway', 'Home service on the way', ['confirmed', 'in_service'], `${hi}Our team is on the way to your address for ${b.ref}. Please have the vehicle accessible. Thank you!`],
@@ -303,6 +324,7 @@ async function vBooking(ref) {
         <h3 style="margin-top:22px">Payments</h3>${b.invoice.payments.map((p, i) => `<div class="row" style="align-items:center"><span>${peso(p.amount)} · ${esc(p.method)} · ${fmtDate(p.date)}</span><button class="btn sm" style="flex:0 0 auto" data-rp="${i}">Remove</button></div>`).join('') || '<p class="muted small">No payments yet.</p>'}
         <div class="row" style="margin-top:8px"><input id="pamt" type="number" min="0" step="0.01" placeholder="Amount"><select id="pmeth"><option>Cash</option><option>GCash</option><option>Maya</option><option>Card</option><option>Bank Transfer</option></select><button class="btn" data-pay style="flex:0 0 auto">Record payment</button></div>
         <p class="muted small" style="margin-top:8px">Balance due: <b style="color:var(--text)">${peso(Math.max(t.balance, 0))}</b> of ${peso(t.total)}</p>
+        ${b.deposit ? `<p class="small" style="margin-top:6px">Deposit (${b.deposit.percent}%): <b>${peso(b.deposit.amount)}</b> · ${b.deposit.paid ? '<span class="tag">✓ Received</span>' : `<span class="tag">Not received</span> <button class="btn sm" data-dep="${b.deposit.amount}">Record deposit</button>`}</p>` : ''}
         <a class="btn sm" target="_blank" href="/track/${b.ref}">View customer page / print invoice</a></div></div>
     <div class="stack">
       <div class="card"><h3>Verification call</h3>${[['called', 'Called customer'], ['details', 'Details confirmed'], ['payment', 'Payment arranged']].map(([k, l]) => `<label class="chk"><input type="checkbox" data-ck="${k}" ${b.checklist[k] ? 'checked' : ''}> ${l}</label>`).join('')}
@@ -350,6 +372,8 @@ document.addEventListener('click', async (e) => {
   }
   const dp = t.closest('[data-delph]');
   if (dp && confirm('Delete this photo?')) { try { await api(`/admin/bookings/${ref}/photos/${dp.dataset.delph}`, { method: 'DELETE' }); route(); } catch (ex) { toast(ex.message); } }
+  const dep = t.closest('[data-dep]');
+  if (dep) { const m = $('#pmeth').value; go({ action: 'payment', amount: dep.dataset.dep, method: m }, 'Deposit recorded'); }
   if (t.closest('[data-pay]')) go({ action: 'payment', amount: $('#pamt').value, method: $('#pmeth').value }, 'Payment recorded');
   const rp = t.closest('[data-rp]'); if (rp && confirm('Remove this payment?')) go({ action: 'removePayment', index: +rp.dataset.rp });
   const ad = t.closest('[data-addon]'); if (ad) { const a = ADDONS[+ad.dataset.addon]; INV.lines.push({ desc: a.name, qty: 1, price: a.price, kind: 'custom' }); $('#inv').outerHTML = invEditor(); }
@@ -458,7 +482,7 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, depositPercent: +g('dpct').value || 0, depositNote: g('dnote').value, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
@@ -474,6 +498,7 @@ async function vSettings() {
     <h3>Opening hours</h3>${days.map((d, i) => `<div class="row" style="align-items:center"><span style="min-width:100px;flex:0 0 100px">${d}</span><input type="time" name="o${i}" value="${s.hours[i].open}"><input type="time" name="c${i}" value="${s.hours[i].close}"><label class="chk" style="margin:0;flex:0 0 90px"><input type="checkbox" name="x${i}" ${s.hours[i].closed ? 'checked' : ''}> Closed</label></div>`).join('')}
     <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
     <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
+    <div class="row"><div><label>Deposit % to secure a booking (0 = off)</label><input type="number" min="0" max="100" name="dpct" value="${s.depositPercent || 0}"></div><div><label>Deposit payment instructions (e.g. GCash number)</label><input name="dnote" value="${esc(s.depositNote || '')}"></div></div>
     <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
     <div><label>Invoice add-ons (one per line: Name | Price). Shown as quick buttons on each invoice.</label><textarea name="addons" rows="5">${esc((s.addons || DEFAULT_ADDONS).map((a) => a.name + ' | ' + a.price).join('\n'))}</textarea></div>
     <div><label>Blocked phone numbers (fake bookers, separated by comma or space)</label><textarea name="blocked">${esc((s.blockedPhones || []).join(', '))}</textarea></div>

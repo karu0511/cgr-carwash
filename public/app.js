@@ -291,6 +291,8 @@ async function pageTrack(ref, isNew) {
         <dl class="kv" style="margin-top:18px"><dt>Name</dt><dd>${esc(v.firstName)}</dd><dt>Schedule</dt><dd>${fmtDate(v.date)} · ${fmtTime(v.time)}</dd><dt>Vehicle</dt><dd>${esc([v.vehicle.make, v.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${v.size})</dd>        ${v.homeService ? `<dt>Location</dt><dd>Home service ${v.pinned ? '· 📍 pinned ✓' : ''}</dd>` : `<dt>Location</dt><dd>${esc(CFG.business.address || 'Our shop')}${dirUrl() ? `<br><a class="muted small" target="_blank" rel="noopener" href="${esc(dirUrl())}">📍 Get directions</a>` : ''}</dd>`}</dl>
         ${['pending', 'approved'].includes(v.status) ? '<div class="no-print" style="margin-top:14px"><button class="btn sm danger" data-do="cancel">Cancel booking</button></div>' : ''}</div>
               ${photosHtml()}${reviewHtml()}
+      ${v.deposit && !v.deposit.paid && ['approved', 'confirmed'].includes(v.status) ? `<div class="card"><b>Deposit to secure your slot: ${peso(v.deposit.amount)}</b><p class="muted small" style="margin:6px 0 0">${esc(v.deposit.note || 'Our staff will tell you how to pay when they call.')}</p></div>` : ''}
+      ${v.deposit && v.deposit.paid ? `<div class="card"><b>✓ Deposit received</b></div>` : ''}
       ${v.invoice ? invoiceHtml(v) : '<div class="card muted">Your invoice will appear here after our staff verify your booking.</div>'}
       <p class="muted small center no-print">Last updated ${fmtStamp(v.updatedAt)} · This page updates automatically.</p></div>`;
   };

@@ -28,3 +28,8 @@ The admin page and tracking page refresh by polling every 15–20 seconds.
 - Map pins (shop link in Settings; customer 'Pin my location' for home service)
 - Quick replies for staff, customer reviews, before/after photos (Supabase Storage bucket cgr-photos, auto-created), installable admin PWA, delete booking
 
+
+## Receipt, deposits, reminders
+- **Print receipt**: the invoice's Print button gives a clean white receipt with logo, shop details and customer.
+- **Deposits**: Settings > set Deposit % and payment instructions (e.g. GCash). Customers see the deposit due on the track page; staff record it with one click.
+- **Reminders** page: tomorrow's and today's bookings with SMS/Copy and a Reminded mark.

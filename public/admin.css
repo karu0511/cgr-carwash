@@ -146,3 +146,5 @@ input:focus,select:focus,textarea:focus{border-color:var(--silver);outline:0}
 .vw[data-view=front],.vw[data-view=back]{max-width:240px}
 .vw[data-view=left],.vw[data-view=right]{max-width:420px}
 .vwc{margin-bottom:6px}
+
+@media print{.vw svg *{filter:grayscale(1)}}

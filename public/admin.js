@@ -547,28 +547,103 @@ const INSP_ITEMS = ['Deep Scratches', 'Light Scratches', 'Swirls / Holograms', '
 const BODY_TYPES = { sedan: 'Sedan', hatchback: 'Hatchback', suv: 'SUV / Crossover', pickup: 'Pickup truck', van: 'Van / Minibus' };
 const INSP_RECS = ['Full detail advised', 'Clay bar + polish advised', 'Ceramic coating advised', 'Headlight restoration advised', 'Interior deep clean advised', 'Pet hair removal extra charge', 'Pre-existing damage noted, not caused by service'];
 let INSP = null, ACTIVE = 1, LOCK = false;
-const SIDE = {
-  sedan: 'M8 56 L8 44 Q10 40 30 38 L55 22 Q60 18 70 18 L125 18 Q135 18 142 24 L160 38 Q188 40 192 46 L192 56 Z',
-  hatchback: 'M10 56 L10 44 Q12 40 32 38 L58 20 Q62 17 72 17 L140 17 Q150 17 156 26 L180 42 Q192 44 192 50 L192 56 Z',
-  suv: 'M8 56 L8 42 Q10 38 30 36 L52 16 Q56 12 66 12 L158 12 Q166 12 168 20 L186 36 Q192 38 192 46 L192 56 Z',
-  pickup: 'M6 56 L6 42 Q8 38 28 36 L52 16 Q56 12 66 12 L104 12 L108 34 L194 34 L194 56 Z',
-  van: 'M8 56 L8 40 Q10 36 28 34 L48 14 Q52 10 62 10 L184 10 Q192 10 192 18 L192 56 Z',
-};
 // top view: [length, windshield y1, y2, rear glass y1, y2, bed y]
 const TOP = { sedan: [200, 48, 68, 122, 140, 0], hatchback: [180, 46, 66, 126, 138, 0], suv: [200, 46, 66, 150, 168, 0], pickup: [240, 46, 66, 100, 112, 124], van: [240, 34, 56, 214, 226, 0] };
 const FRONT_ROOF = { sedan: 22, hatchback: 20, suv: 10, pickup: 12, van: 4 };
 const WH = 'fill="#222" stroke="#ccc" stroke-width="1.5"';
+const GL = 'fill="rgba(255,255,255,.09)"';
+const SIDE = {
+  sedan: 'M6 52 L6 44 Q6 40 14 38 Q30 35 48 33 L62 31 C72 25 78 18 92 17 L118 17 C130 17 138 20 146 27 L154 31 Q174 32 187 35 Q194 37 194 44 L194 52 Z',
+  hatchback: 'M6 52 L6 44 Q6 40 14 38 Q30 35 48 33 L62 31 C72 25 78 18 92 17 L128 17 C142 17 150 20 160 32 L176 38 Q192 40 194 46 L194 52 Z',
+  suv: 'M6 52 L6 42 Q6 37 14 35 Q30 32 48 31 L60 29 C68 22 72 13 84 12 L150 12 C162 12 168 14 172 22 L186 28 Q194 30 194 40 L194 52 Z',
+  pickup: 'M6 52 L6 42 Q6 37 14 35 Q30 32 48 31 L60 29 C68 22 72 13 84 12 L106 12 C110 12 112 15 112 20 L112 33 L194 33 L194 52 Z',
+  van: 'M6 52 L6 40 Q6 34 16 31 L44 24 C52 22 56 12 66 10 L184 10 Q194 10 194 20 L194 52 Z',
+};
+const SIDE_D = {
+  sedan: { glass: ['M68 31 C74 25 80 20.5 92 20.5 L106 20.5 L106 31 Z', 'M111 20.5 L120 20.5 C130 20.5 136 22 142 28 L146 31 L111 31 Z'], cuts: [64, 108, 150], handles: [90, 128], gb: 31, mx: 63 },
+  hatchback: { glass: ['M68 31 C74 25 80 20.5 92 20.5 L106 20.5 L106 31 Z', 'M111 20.5 L128 20.5 C140 20.5 146 22 152 31 L111 31 Z'], cuts: [64, 108, 156], handles: [90, 130], gb: 31, mx: 63 },
+  suv: { glass: ['M64 28 C68 21 74 15.5 84 15.5 L100 15.5 L100 29 L62 29 Z', 'M105 15.5 L148 15.5 C158 15.5 162 17 165 23 L168 29 L105 29 Z'], cuts: [60, 102, 152], handles: [86, 130], gb: 29, mx: 58 },
+  pickup: { glass: ['M64 28 C68 21 74 15.5 84 15.5 L106 15.5 L108 29 L62 29 Z'], cuts: [60, 110], handles: [92], gb: 29, mx: 58 },
+  van: { glass: ['M54 24 C57 16 60 13 66 13 L90 13 L90 26 L50 26 Z', 'M96 13 L126 13 L126 26 L96 26 Z', 'M132 13 L184 13 Q190 13 190 18 L190 26 L132 26 Z'], cuts: [44, 94, 130], handles: [78, 114], gb: 26, mx: 46 },
+};
+const DEFS = '<defs><linearGradient id="gb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbfbfb"/><stop offset="1" stop-color="#b9b9b9"/></linearGradient><linearGradient id="gg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8d959b"/><stop offset="1" stop-color="#363b3f"/></linearGradient></defs>';
+const K = {
+  body: 'fill="url(#gb)" stroke="#222" stroke-width="1.3" stroke-linejoin="round"',
+  glass: 'fill="url(#gg)" stroke="#222" stroke-width=".9" stroke-linejoin="round"',
+  line: 'fill="none" stroke="#333" stroke-width=".8" stroke-linejoin="round"',
+  light: 'fill="#fff" stroke="#222" stroke-width=".9"',
+  tail: 'fill="#c9c9c9" stroke="#222" stroke-width=".9"',
+  dark: 'fill="#2e2e2e" stroke="#111" stroke-width=".9"',
+  tire: 'fill="#2b2b2b" stroke="#111" stroke-width="1"',
+};
+function wheelSvg(cx, cy) {
+  let sp = '';
+  for (let k = 0; k < 5; k++) { const a = k * 72 * Math.PI / 180; sp += `<line x1="${cx}" y1="${cy}" x2="${(cx + 7.5 * Math.sin(a)).toFixed(1)}" y2="${(cy - 7.5 * Math.cos(a)).toFixed(1)}" stroke="#777" stroke-width="1.6"/>`; }
+  return `<path d="M${cx - 14} 52 L${cx - 12.65} 52 A14 14 0 0 1 ${cx + 12.65} 52 L${cx + 14} 52 Z" fill="#1d1d1d"/><circle cx="${cx}" cy="${cy}" r="12" ${K.tire}/><circle cx="${cx}" cy="${cy}" r="8" fill="#dedede" stroke="#222" stroke-width=".9"/>${sp}<circle cx="${cx}" cy="${cy}" r="2.4" fill="#555"/>`;
+}
 function carSvg(view, type) {
-  const st = 'fill="none" stroke="#ddd" stroke-width="2" stroke-linejoin="round"';
   if (view === 'top') {
     const [H, w1, w2, r1, r2, bed] = TOP[type];
-    return { vb: `0 0 80 ${H}`, w: 80, h: H, svg: `<rect x="3" y="${H * .16}" width="9" height="28" rx="3" ${WH}/><rect x="68" y="${H * .16}" width="9" height="28" rx="3" ${WH}/><rect x="3" y="${H * .74}" width="9" height="28" rx="3" ${WH}/><rect x="68" y="${H * .74}" width="9" height="28" rx="3" ${WH}/><rect x="11" y="5" width="58" height="${H - 10}" rx="22" ${st}/><path d="M18 ${w1} Q40 ${w1 - 6} 62 ${w1} L58 ${w2} L22 ${w2} Z" ${st}/><path d="M22 ${r1} L58 ${r1} L62 ${r2} Q40 ${r2 + 5} 18 ${r2} Z" ${st}/>${bed ? `<rect x="17" y="${bed}" width="46" height="${H - bed - 14}" rx="4" ${st}/>` : `<line x1="22" y1="${w2 + 3}" x2="58" y2="${w2 + 3}" ${st} stroke-width="1"/>`}` };
-  }
-  if (view === 'left' || view === 'right') {
-    return { vb: '0 0 200 76', w: 200, h: 76, mirror: view === 'right', svg: `<path d="${SIDE[type]}" ${st}/><circle cx="45" cy="58" r="12" ${WH}/><circle cx="155" cy="58" r="12" ${WH}/>${type === 'pickup' ? `<line x1="108" y1="34" x2="108" y2="56" ${st} stroke-width="1"/>` : `<line x1="100" y1="${type === 'van' ? 12 : 20}" x2="100" y2="54" ${st} stroke-width="1"/>`}` };
+    let s = DEFS;
+    [.16, .74].forEach((f) => { s += `<rect x="2" y="${H * f}" width="10" height="28" rx="3" ${K.tire}/><rect x="68" y="${H * f}" width="10" height="28" rx="3" ${K.tire}/>`; });
+    const sq = type === 'van' || type === 'pickup' ? 4 : 10;
+    s += `<path d="M40 3 C58 3 68 7 69 20 L70 ${H - 22} C70 ${H - 8} ${60 - sq} ${H - 3} 40 ${H - 3} C${20 + sq} ${H - 3} 10 ${H - 8} 10 ${H - 22} L11 20 C12 7 22 3 40 3 Z" ${K.body}/>`;
+    s += `<path d="M22 ${w1 - 3} Q24 26 29 12" ${K.line}/><path d="M58 ${w1 - 3} Q56 26 51 12" ${K.line}/>`;
+    s += `<path d="M13 13 Q15 7 26 6 L27 14 Z" ${K.light}/><path d="M67 13 Q65 7 54 6 L53 14 Z" ${K.light}/>`;
+    s += `<path d="M30 8 Q40 5 50 8 L50 12 Q40 10 30 12 Z" ${K.dark}/>`;
+    s += `<path d="M18 ${w1} Q40 ${w1 - 7} 62 ${w1} L59 ${w2} L21 ${w2} Z" ${K.glass}/>`;
+    s += `<path d="M21 ${r1} L59 ${r1} L63 ${r2} Q40 ${r2 + 5} 17 ${r2} Z" ${K.glass}/>`;
+    s += `<rect x="21" y="${w2}" width="38" height="${r1 - w2}" ${K.body}/><line x1="21" y1="${w2}" x2="21" y2="${r1}" stroke="#222" stroke-width="1"/><line x1="59" y1="${w2}" x2="59" y2="${r1}" stroke="#222" stroke-width="1"/>`;
+    if (type === 'suv' || type === 'van') s += `<line x1="25" y1="${w2 + 4}" x2="25" y2="${r1 - 4}" stroke="#222" stroke-width="1.3"/><line x1="55" y1="${w2 + 4}" x2="55" y2="${r1 - 4}" stroke="#222" stroke-width="1.3"/>`;
+    if (bed) {
+      s += `<rect x="15" y="${bed}" width="50" height="${H - bed - 12}" rx="4" fill="#cfcfcf" stroke="#222" stroke-width="1"/>`;
+      for (let y = bed + 12; y < H - 22; y += 12) s += `<line x1="17" y1="${y}" x2="63" y2="${y}" ${K.line}/>`;
+    } else if (type === 'sedan' || type === 'hatchback') {
+      s += `<path d="M20 ${r2 + 5} L60 ${r2 + 5} L59 ${H - 14} L21 ${H - 14} Z" ${K.line}/>`;
+    }
+    const dm = Math.round((w2 + r1) / 2);
+    s += `<line x1="11" y1="${w2 + 3}" x2="21" y2="${w2 + 3}" ${K.line}/><line x1="59" y1="${w2 + 3}" x2="69" y2="${w2 + 3}" ${K.line}/><line x1="11" y1="${dm}" x2="21" y2="${dm}" ${K.line}/><line x1="59" y1="${dm}" x2="69" y2="${dm}" ${K.line}/>`;
+    s += `<path d="M10 ${w1 - 2} Q2 ${w1 - 2} 3 ${w1 + 5} Q5 ${w1 + 8} 11 ${w1 + 6} Z" ${K.body}/><path d="M70 ${w1 - 2} Q78 ${w1 - 2} 77 ${w1 + 5} Q75 ${w1 + 8} 69 ${w1 + 6} Z" ${K.body}/>`;
+    s += `<rect x="13" y="${H - 11}" width="14" height="5" rx="1.5" ${K.tail}/><rect x="53" y="${H - 11}" width="14" height="5" rx="1.5" ${K.tail}/>`;
+    return { vb: `0 0 80 ${H}`, w: 80, h: H, svg: s };
+  }  if (view === 'left' || view === 'right') {
+    const d = SIDE_D[type], fx = type === 'pickup' ? 6 : 8, rx = type === 'pickup' ? 194 : 192;
+    let s = DEFS + `<path d="${SIDE[type]}" ${K.body}/><rect x="24" y="46" width="152" height="6" fill="#8a8a8a" opacity=".55"/>`;
+    d.glass.forEach((g) => { s += `<path d="${g}" ${K.glass}/>`; });
+    d.cuts.forEach((x) => { s += `<line x1="${x}" y1="${d.gb}" x2="${x}" y2="50" stroke="#444" stroke-width=".8"/>`; });
+    d.handles.forEach((x) => { s += `<rect x="${x}" y="${d.gb + 4}" width="8" height="2.4" rx="1" fill="#777" stroke="#333" stroke-width=".5"/>`; });
+    s += `<path d="M${d.mx} ${d.gb - 2} q-6 0 -6 2 q0 3 4 3 l3 0 z" ${K.body}/>`;
+    s += `<rect x="${fx}" y="40" width="10" height="5.5" rx="2" ${K.light}/><rect x="${rx - 8}" y="${type === 'pickup' ? 38 : 40}" width="8" height="5.5" rx="2" ${K.tail}/>`;
+    if (type === 'pickup') s += `<line x1="112" y1="38" x2="192" y2="38" ${K.line}/>`;
+    s += wheelSvg(45, 58) + wheelSvg(155, 58);
+    return { vb: '0 0 200 76', w: 200, h: 76, mirror: view === 'right', svg: s };
   }
   const r = FRONT_ROOF[type], back = view === 'back';
-  return { vb: '0 0 100 80', w: 100, h: 80, svg: `<rect x="14" y="62" width="14" height="14" rx="3" ${WH}/><rect x="72" y="62" width="14" height="14" rx="3" ${WH}/><path d="M12 64 L12 42 Q14 36 24 34 L30 ${r + 8} Q32 ${r} 40 ${r} L60 ${r} Q68 ${r} 70 ${r + 8} L76 34 Q86 36 88 42 L88 64 Z" ${st}/><rect x="18" y="46" width="16" height="8" rx="3" ${st}/><rect x="66" y="46" width="16" height="8" rx="3" ${st}/><line x1="36" y1="${r + 6}" x2="36" y2="34" ${st} stroke-width="1"/>${back ? '' : '<rect x="38" y="52" width="24" height="8" rx="2" ' + st + ' stroke-width="1"/>'}` };
+  const cx0 = type === 'van' ? 15 : type === 'suv' || type === 'pickup' ? 18 : 22, cx1 = 100 - cx0;
+  let s = DEFS + `<rect x="14" y="60" width="13" height="16" rx="3" ${K.tire}/><rect x="73" y="60" width="13" height="16" rx="3" ${K.tire}/>`;
+  s += `<path d="M10 64 L10 42 Q12 36 ${cx0 + 2} 34 L${cx0 + 8} ${r + 8} Q${cx0 + 10} ${r} ${cx0 + 20} ${r} L${cx1 - 20} ${r} Q${cx1 - 10} ${r} ${cx1 - 8} ${r + 8} L${cx1 - 2} 34 Q88 36 90 42 L90 64 Z" ${K.body}/>`;
+  s += `<rect x="${cx0 - 8}" y="35" width="7" height="5" rx="2" ${K.body}/><rect x="${cx1 + 1}" y="35" width="7" height="5" rx="2" ${K.body}/>`;
+  if (!back) {
+    s += `<path d="M${cx0 + 8} 38 L${cx0 + 13} ${r + 5} L${cx1 - 13} ${r + 5} L${cx1 - 8} 38 Z" ${K.glass}/>`;
+    s += `<path d="M14 47 Q14 42 22 42 L35 44 L33 53 L16 53 Z" ${K.light}/><path d="M86 47 Q86 42 78 42 L65 44 L67 53 L84 53 Z" ${K.light}/><circle cx="24" cy="48" r="2.5" fill="#bbb" stroke="#222" stroke-width=".6"/><circle cx="76" cy="48" r="2.5" fill="#bbb" stroke="#222" stroke-width=".6"/>`;
+    s += `<rect x="37" y="45" width="26" height="12" rx="3" ${K.dark}/><line x1="38" y1="49" x2="62" y2="49" stroke="#888" stroke-width=".6"/><line x1="38" y1="53" x2="62" y2="53" stroke="#888" stroke-width=".6"/><circle cx="50" cy="46" r="2" fill="#ccc"/>`;
+    s += `<line x1="11" y1="58" x2="89" y2="58" ${K.line}/><rect x="28" y="60" width="44" height="7" rx="3" ${K.dark}/><circle cx="20" cy="62" r="2.5" ${K.light}/><circle cx="80" cy="62" r="2.5" ${K.light}/>`;
+  } else {
+    if (type === 'pickup') {
+      s += `<path d="M${cx0 + 10} 34 L${cx0 + 13} ${r + 6} L${cx1 - 13} ${r + 6} L${cx1 - 10} 34 Z" ${K.glass}/>`;
+      s += `<rect x="12" y="38" width="76" height="22" rx="3" ${K.line}/><rect x="44" y="41" width="12" height="3" rx="1" fill="#777"/>`;
+      s += `<rect x="13" y="40" width="9" height="7" rx="1.5" ${K.tail}/><rect x="78" y="40" width="9" height="7" rx="1.5" ${K.tail}/><rect x="40" y="48" width="20" height="9" rx="1" ${K.light}/>`;
+    } else if (type === 'van') {
+      const w = (cx1 - cx0 - 14) / 2;
+      s += `<rect x="${cx0 + 6}" y="${r + 6}" width="${w}" height="${40 - r - 6}" rx="2" ${K.glass}/><rect x="50" y="${r + 6}" width="${w}" height="${40 - r - 6}" rx="2" ${K.glass}/><line x1="50" y1="${r + 4}" x2="50" y2="58" ${K.line}/>`;
+      s += `<rect x="12" y="44" width="8" height="10" rx="1.5" ${K.tail}/><rect x="80" y="44" width="8" height="10" rx="1.5" ${K.tail}/><rect x="40" y="52" width="20" height="8" rx="1" ${K.light}/>`;
+    } else {
+      s += `<path d="M${cx0 + 8} 38 L${cx0 + 13} ${r + 5} L${cx1 - 13} ${r + 5} L${cx1 - 8} 38 Z" ${K.glass}/>`;
+      s += `<path d="M13 44 L36 44 L34 53 L14 53 Z" ${K.tail}/><path d="M87 44 L64 44 L66 53 L86 53 Z" ${K.tail}/><rect x="40" y="50" width="20" height="9" rx="1" ${K.light}/><line x1="11" y1="58" x2="89" y2="58" ${K.line}/>`;
+      s += `<circle cx="28" cy="66" r="2.5" ${K.dark}/><circle cx="72" cy="66" r="2.5" ${K.dark}/>`;
+    }
+  }
+  return { vb: '0 0 100 80', w: 100, h: 80, svg: s };
 }
 function drawInsp() {
   const dia = $('#idia'), chk = $('#ichk'); if (!dia || !chk) return;

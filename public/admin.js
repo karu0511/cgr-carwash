@@ -332,7 +332,7 @@ async function vBooking(ref) {
         <p class="muted small" style="margin-top:8px">Balance due: <b style="color:var(--text)">${peso(Math.max(t.balance, 0))}</b> of ${peso(t.total)}</p>
         ${b.deposit ? `<p class="small" style="margin-top:6px">Deposit (${b.deposit.percent}%): <b>${peso(b.deposit.amount)}</b> · ${b.deposit.paid ? '<span class="tag">✓ Received</span>' : `<span class="tag">Not received</span> <button class="btn sm" data-dep="${b.deposit.amount}">Record deposit</button>`}</p>` : ''}
         <a class="btn sm" target="_blank" href="/track/${b.ref}">View customer page / print invoice</a></div>
-      <div class="card"><h3>Pre-inspection ${b.inspection && b.inspection.custSig ? '<span class="tag">✓ Signed</span>' : b.inspection ? '<span class="tag">Draft</span>' : ''}</h3><p class="muted small">Record the car's condition before service, with damage pins and customer signature.</p><a class="btn" href="#/inspect/${b.ref}">${b.inspection ? 'Open inspection' : 'Start inspection'}</a></div></div>
+      ${CFGA.settings.inspectionEnabled === false ? '' : `<div class="card"><h3>Pre-inspection ${b.inspection && b.inspection.custSig ? '<span class="tag">✓ Signed</span>' : b.inspection ? '<span class="tag">Draft</span>' : ''}</h3><p class="muted small">Record the car's condition before service, with damage pins and customer signature.</p><a class="btn" href="#/inspect/${b.ref}">${b.inspection ? 'Open inspection' : 'Start inspection'}</a></div>`}</div>
     <div class="stack">
       <div class="card"><h3>Verification call</h3>${[['called', 'Called customer'], ['details', 'Details confirmed'], ['payment', 'Payment arranged']].map(([k, l]) => `<label class="chk"><input type="checkbox" data-ck="${k}" ${b.checklist[k] ? 'checked' : ''}> ${l}</label>`).join('')}
         <label>Contact log</label>${b.contactLog.map((c) => `<p class="small"><span class="muted">${fmtStamp(c.at)} · ${esc(c.by)}</span><br>${esc(c.text)}</p>`).join('')}
@@ -518,7 +518,7 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, depositPercent: +g('dpct').value || 0, depositNote: g('dnote').value, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, depositPercent: +g('dpct').value || 0, depositNote: g('dnote').value, inspectionEnabled: g('inspon').checked, inspectionOnTrack: g('inspshow').checked, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
@@ -535,6 +535,7 @@ async function vSettings() {
     <div class="row"><div><label>Bays / cars at the same time</label><input type="number" min="1" name="bays" value="${s.bays}"></div><div><label>VAT % (0 = none)</label><input type="number" min="0" step="0.5" name="vat" value="${s.vatPercent}"></div></div>
     <div><label>Blackout dates (YYYY-MM-DD, separated by comma or space)</label><textarea name="blackout">${esc(s.blackout.join(', '))}</textarea></div>
     <div class="row"><div><label>Deposit % to secure a booking (0 = off)</label><input type="number" min="0" max="100" name="dpct" value="${s.depositPercent || 0}"></div><div><label>Deposit payment instructions (e.g. GCash number)</label><input name="dnote" value="${esc(s.depositNote || '')}"></div></div>
+    <div class="row"><label class="chk"><input type="checkbox" name="inspon" ${s.inspectionEnabled !== false ? 'checked' : ''}> Use pre-inspection checklist</label><label class="chk"><input type="checkbox" name="inspshow" ${s.inspectionOnTrack ? 'checked' : ''}> Show inspection on customer track page by default</label></div>
     <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
     <div><label>Invoice add-ons (one per line: Name | Price). Shown as quick buttons on each invoice.</label><textarea name="addons" rows="5">${esc((s.addons || DEFAULT_ADDONS).map((a) => a.name + ' | ' + a.price).join('\n'))}</textarea></div>
     <div><label>Blocked phone numbers (fake bookers, separated by comma or space)</label><textarea name="blocked">${esc((s.blockedPhones || []).join(', '))}</textarea></div>
@@ -543,7 +544,6 @@ async function vSettings() {
 }
 
 /* ---------- pre-inspection ---------- */
-const INSP_ITEMS = ['Deep Scratches', 'Light Scratches', 'Swirls / Holograms', 'Clear Coat Failure', 'Paint Chips', 'Paint Oxidation', 'Dents / Dings', 'Body Rust', 'Bumper Damage', 'Wheel Damage', 'Cracked Windshield', 'Trunk / Bed Damage', 'Ripped / Torn Flooring', 'Ripped / Torn Seating', 'Windshield Scratches / Chips', 'Emblem Damaged / Missing', 'Decal Damaged / Missing', 'Cracked Headlight / Tail Light', 'Fogged Headlight / Tail Light', 'Tire Pressure', 'Waterspot Density', 'Floor Cleanliness', 'Seat Cleanliness', 'Glass Cleanliness', 'Engine Bay Cleanliness', 'Interior Cleanliness', 'Exterior Cleanliness', 'Dash / Console Cleanliness', 'Interior Odor', 'Pet Hair'];
 const BODY_TYPES = { sedan: 'Sedan', hatchback: 'Hatchback', suv: 'SUV / Crossover', pickup: 'Pickup truck', van: 'Van / Minibus' };
 const INSP_RECS = ['Full detail advised', 'Clay bar + polish advised', 'Ceramic coating advised', 'Headlight restoration advised', 'Interior deep clean advised', 'Pet hair removal extra charge', 'Pre-existing damage noted, not caused by service'];
 let INSP = null, ACTIVE = 1, LOCK = false;
@@ -684,6 +684,7 @@ async function vInspect(ref) {
     <div class="row noprint" style="align-items:center;justify-content:space-between;margin-top:6px"><h1 style="margin:0">Pre-inspection ${LOCK ? '<span class="tag">✓ Signed &amp; locked</span>' : ''}</h1><div style="flex:0 0 auto;display:flex;gap:8px"><button class="btn" data-print>🖨 Print / PDF</button>${LOCK ? '<button class="btn danger" data-unlock>Unlock to edit</button>' : ''}</div></div>
     <div class="card" style="margin-top:12px"><dl class="kv"><dt>Order</dt><dd>${esc(b.ref)}</dd><dt>Customer</dt><dd>${esc(b.name)}</dd><dt>Vehicle</dt><dd>${esc([v.make, v.plate].filter(Boolean).join(' · ') || '—')} (size ${b.size})</dd><dt>Date</dt><dd>${fmtDate(b.date)}</dd></dl>
       <div class="row"><div><label>Vehicle type (changes the diagram)</label><select id="ibody" ${dis}>${Object.entries(BODY_TYPES).map(([k, l]) => `<option value="${k}" ${INSP.body === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label>Detailer</label><input id="idet" value="${esc(ins.detailer || '')}" ${dis}></div><div><label>Mileage (optional)</label><input id="imil" value="${esc(ins.mileage || '')}" ${dis}></div></div></div>
+    <div class="card"><label class="chk noprint"><input type="checkbox" id="ishare" ${(ins.showCust !== undefined ? ins.showCust : CFGA.settings.inspectionOnTrack) ? 'checked' : ''}> Show this inspection on the customer's track page</label></div>
     <div class="card"><h3>Damage map</h3><p class="muted small noprint">${LOCK ? 'Locked.' : 'Select a number on the checklist, then tap the car to drop a pin. Tap a pin to remove it.'}</p><div id="idia"></div></div>
     <div class="card"><h3>Condition <span class="muted small">· Good / Moderate / Poor</span></h3><div id="ichk"></div></div>
     <div class="card"><label>Notes</label><textarea id="inotes" rows="3" ${dis}>${esc(ins.notes || '')}</textarea>
@@ -722,12 +723,13 @@ document.addEventListener('click', async (e) => {
   if (save) {
     const signing = !!t.closest('[data-isign]'), cs = $('#sigc'), ds = $('#sigd');
     if (signing && !cs.dataset.drawn) return toast('Customer signature is required.');
-    const body = { action: 'inspection', ...INSP, detailer: $('#idet').value, mileage: $('#imil').value, notes: $('#inotes').value, recs: $('#irecs').value };
+    const body = { action: 'inspection', ...INSP, detailer: $('#idet').value, mileage: $('#imil').value, share: $('#ishare').checked, notes: $('#inotes').value, recs: $('#irecs').value };
     if (signing) { body.custSig = cs.toDataURL('image/png'); if (ds.dataset.drawn) body.detSig = ds.toDataURL('image/png'); if (!confirm('Sign and lock this inspection?')) return; }
     try { await act(ref, body); toast(signing ? 'Signed & locked' : 'Draft saved'); route(); } catch (ex) { toast(ex.message); }
   }
 });
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
+  if (e.target.id === 'ishare') { const ib = e.target.closest('#ib'); if (LOCK) { try { await act(ib.dataset.ref, { action: 'inspection', share: e.target.checked }); toast('Saved'); } catch (ex) { toast(ex.message); e.target.checked = !e.target.checked; } } }
   if (e.target.id === 'ibody' && INSP) { INSP.body = e.target.value; drawInsp(); }
 });
 

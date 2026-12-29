@@ -83,3 +83,4 @@ function invoiceHtml(v) {
   </div>`;
 }
 document.addEventListener('click', (e) => { if (e.target.closest('[data-act="print"]')) window.print(); });
+const INSP_ITEMS = ['Deep Scratches', 'Light Scratches', 'Swirls / Holograms', 'Clear Coat Failure', 'Paint Chips', 'Paint Oxidation', 'Dents / Dings', 'Body Rust', 'Bumper Damage', 'Wheel Damage', 'Cracked Windshield', 'Trunk / Bed Damage', 'Ripped / Torn Flooring', 'Ripped / Torn Seating', 'Windshield Scratches / Chips', 'Emblem Damaged / Missing', 'Decal Damaged / Missing', 'Cracked Headlight / Tail Light', 'Fogged Headlight / Tail Light', 'Tire Pressure', 'Waterspot Density', 'Floor Cleanliness', 'Seat Cleanliness', 'Glass Cleanliness', 'Engine Bay Cleanliness', 'Interior Cleanliness', 'Exterior Cleanliness', 'Dash / Console Cleanliness', 'Interior Odor', 'Pet Hair'];

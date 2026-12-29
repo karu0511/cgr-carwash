@@ -280,6 +280,10 @@ function publicView(b) {
     pinned: !!b.geo, review: b.review || null, deposit: depositInfo(b, totals),
     photos: (b.photos || []).map((x) => ({ id: x.id, kind: x.kind, url: x.url })),
   };
+  const ins = b.inspection;
+  if (ins && ins.showCust && db.settings.inspectionEnabled !== false) {
+    view.inspection = { body: ins.body, items: ins.items, pins: ins.pins.map((p) => p.n), notes: ins.notes, recs: ins.recs, detailer: ins.detailer, mileage: ins.mileage, signed: !!ins.custSig, signedAt: ins.signedAt };
+  }
   if (b.invoice.visible) {
     view.invoice = {
       number: 'INV-' + b.ref,
@@ -711,6 +715,8 @@ async function handle(req, res) {
     if (typeof n.addons === 'string') s.addons = n.addons.split('\n').map((l) => l.split('|')).map(([d, p]) => ({ name: clean(d, 80), price: money(Math.max(-1e6, Math.min(1e6, Number(p) || 0))) })).filter((a) => a.name).slice(0, 40);
     if (n.depositPercent >= 0) s.depositPercent = Math.min(100, Math.round(Number(n.depositPercent)));
     if (typeof n.depositNote === 'string') s.depositNote = clean(n.depositNote, 300);
+    if ('inspectionEnabled' in n) s.inspectionEnabled = !!n.inspectionEnabled;
+    if ('inspectionOnTrack' in n) s.inspectionOnTrack = !!n.inspectionOnTrack;
     if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
     save();
@@ -779,6 +785,11 @@ function applyAction(b, body, who) {
     b.updatedAt = nowIso();
   } else if (a === 'inspection') {
     const old = b.inspection || {};
+    if (db.settings.inspectionEnabled === false) throw new Error('Pre-inspection is turned off in Settings');
+    if (body.share !== undefined && !body.items) {
+      if (!b.inspection) throw new Error('Start the inspection first');
+      b.inspection.showCust = !!body.share; b.updatedAt = nowIso(); return;
+    }
     if (body.unlock) {
       if (!old.custSig) throw new Error('Not signed');
       b.inspection = { ...old, custSig: '', detSig: '', signedAt: null };
@@ -797,6 +808,7 @@ function applyAction(b, body, who) {
     b.inspection = {
       body: ['sedan', 'hatchback', 'suv', 'pickup', 'van'].includes(body.body) ? body.body : 'sedan', items, pins, notes: clean(body.notes, 1000), recs: clean(body.recs, 1000), detailer: clean(body.detailer, 60), mileage: clean(body.mileage, 20),
       custSig, detSig, signedAt: custSig ? nowIso() : null, updatedAt: nowIso(),
+      showCust: body.share !== undefined ? !!body.share : old.showCust !== undefined ? old.showCust : !!db.settings.inspectionOnTrack,
     };
     if (custSig) addHistory(b, 'Pre-inspection signed by customer', who, false);
     b.updatedAt = nowIso();

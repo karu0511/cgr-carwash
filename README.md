@@ -40,3 +40,5 @@ The admin page and tracking page refresh by polling every 15–20 seconds.
 
 ## Pre-inspection checklist
 - Admin > booking > Pre-inspection: 30-item Good/Moderate/Poor checklist, damage pins on a car diagram that adapts to Sedan, Hatchback, SUV, Pickup or Van, notes, recommendations, finger signatures, lock after signing, print/PDF.
+
+Pre-inspection is optional: turn it on/off in Settings, and choose per inspection (default set in Settings) whether the customer sees a summary on their track page.

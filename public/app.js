@@ -255,6 +255,16 @@ function dirUrl() {
   return b.address ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(b.address) : '';
 }
 
+function inspectionHtml(v) {
+  const i = v.inspection; if (!i) return '';
+  const L = { g: ['Good', 'ok'], m: ['Moderate', 'mid'], p: ['Poor', 'bad'] };
+  const rows = INSP_ITEMS.map((l, k) => [l, i.items[k + 1]]).filter((r) => r[1]);
+  const flagged = rows.filter((r) => r[1] !== 'g'), good = rows.length - flagged.length;
+  return `<div class="card"><h3 style="margin-top:0">Pre-service inspection ${i.signed ? '<span class="tag">&#10003; Signed</span>' : ''}</h3>
+    <p class="muted small">The condition of your vehicle recorded before service${i.detailer ? ' by ' + esc(i.detailer) : ''}.</p>
+    ${rows.length ? `<p class="small"><b>${good}</b> items in good condition${flagged.length ? ', <b>' + flagged.length + '</b> noted' : ''}.</p>${flagged.map((r) => `<div class="row small" style="justify-content:space-between;border-top:1px solid #2a2a2a;padding:6px 0"><span>${esc(r[0])}</span><span class="tag">${L[r[1]][0]}</span></div>`).join('')}` : '<p class="muted small">No items recorded yet.</p>'}
+    ${i.notes ? '<p class="small"><b>Notes:</b> ' + esc(i.notes) + '</p>' : ''}${i.recs ? '<p class="small"><b>Recommendations:</b> ' + esc(i.recs) + '</p>' : ''}</div>`;
+}
 async function pageTrack(ref, isNew) {
   app.innerHTML = '<p class="muted center">Loading…</p>';
   let v, last = '', stars = 0;
@@ -295,6 +305,7 @@ async function pageTrack(ref, isNew) {
               ${photosHtml()}${reviewHtml()}
       ${v.deposit && !v.deposit.paid && ['approved', 'confirmed'].includes(v.status) ? `<div class="card"><b>Deposit to secure your slot: ${peso(v.deposit.amount)}</b><p class="muted small" style="margin:6px 0 0">${esc(v.deposit.note || 'Our staff will tell you how to pay when they call.')}</p></div>` : ''}
       ${v.deposit && v.deposit.paid ? `<div class="card"><b>✓ Deposit received</b></div>` : ''}
+      ${inspectionHtml(v)}
       ${v.invoice ? invoiceHtml(v) : '<div class="card muted">Your invoice will appear here after our staff verify your booking.</div>'}
       <p class="muted small center no-print">Last updated ${fmtStamp(v.updatedAt)} · This page updates automatically.</p></div>`;
   };

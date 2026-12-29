@@ -282,7 +282,7 @@ function publicView(b) {
   };
   const ins = b.inspection;
   if (ins && ins.showCust && db.settings.inspectionEnabled !== false) {
-    view.inspection = { body: ins.body, items: ins.items, custom: ins.custom || '', pins: ins.pins.map((p) => p.n), notes: ins.notes, recs: ins.recs, detailer: ins.detailer, mileage: ins.mileage, signed: !!ins.custSig, signedAt: ins.signedAt };
+    view.inspection = { body: ins.body, items: ins.items, custom: ins.custom || '', pins: ins.pins.map((p) => ({ n: p.n, x: p.x, y: p.y })), notes: ins.notes, recs: ins.recs, detailer: ins.detailer, mileage: ins.mileage, signed: !!ins.custSig, signedAt: ins.signedAt };
   }
   if (b.invoice.visible) {
     view.invoice = {

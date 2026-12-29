@@ -263,7 +263,7 @@ function inspectionHtml(v) {
   return `<div class="card"><h3 style="margin-top:0">Pre-service inspection ${i.signed ? '<span class="tag">&#10003; Signed</span>' : ''}</h3>
     <p class="muted small">The condition of your vehicle recorded before service${i.detailer ? ' by ' + esc(i.detailer) : ''}.</p>
     ${rows.length ? `<p class="small"><b>${good}</b> items in good condition${flagged.length ? ', <b>' + flagged.length + '</b> noted' : ''}.</p>${flagged.map((r) => `<div class="row small" style="justify-content:space-between;border-top:1px solid #2a2a2a;padding:6px 0"><span>${esc(r[0])}</span><span class="tag">${L[r[1]][0]}</span></div>`).join('')}` : '<p class="muted small">No items recorded yet.</p>'}
-    ${i.notes ? '<p class="small"><b>Notes:</b> ' + esc(i.notes) + '</p>' : ''}${i.recs ? '<p class="small"><b>Recommendations:</b> ' + esc(i.recs) + '</p>' : ''}</div>`;
+    ${(i.pins || []).length ? `<div class="muted small" style="margin:10px 0 6px">Damage map</div><div class="dmap"><img src="/img/insp/${esc(i.body)}.jpg" alt="Damage map">${i.pins.map((p) => `<i class="pin" style="left:${+p.x}%;top:${+p.y}%">${+p.n}</i>`).join('')}</div><p class="muted small">${[...new Set(i.pins.map((p) => +p.n))].sort((x, y) => x - y).map((n) => n + ' = ' + esc(n === 31 ? (i.custom || 'Custom') : INSP_ITEMS[n - 1])).join(' &middot; ')}</p>` : ''}${i.notes ? '<p class="small"><b>Notes:</b> ' + esc(i.notes) + '</p>' : ''}${i.recs ? '<p class="small"><b>Recommendations:</b> ' + esc(i.recs) + '</p>' : ''}</div>`;
 }
 async function pageTrack(ref, isNew) {
   app.innerHTML = '<p class="muted center">Loading…</p>';

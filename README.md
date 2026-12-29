@@ -37,3 +37,6 @@ The admin page and tracking page refresh by polling every 15–20 seconds.
 ## Service editor and admin refresh
 - Admin > Services: edit name, group, tagline, description, inclusions, notes, prices, hours, Popular badge; add or delete services. Description and inclusions show on the Services page and on invoices.
 - Admin design refresh: grouped sidebar, status-colored rows, attention strip, booking progress steps, 5-tab mobile bar. PWA icons now use the CGR logo.
+
+## Pre-inspection checklist
+- Admin > booking > Pre-inspection: 30-item Good/Moderate/Poor checklist, damage pins on a car diagram that adapts to Sedan, Hatchback, SUV, Pickup or Van, notes, recommendations, finger signatures, lock after signing, print/PDF.

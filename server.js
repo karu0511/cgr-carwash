@@ -589,7 +589,7 @@ async function handle(req, res) {
     list.sort((a, b) => (filter === 'upcoming' || filter === 'today') ? (a.date + a.time).localeCompare(b.date + b.time) : b.createdAt.localeCompare(a.createdAt));
     const counts = { pending: 0, approved: 0 };
     for (const b of db.bookings) if (counts[b.status] != null) counts[b.status]++;
-    return send(res, 200, { bookings: list.slice(0, 300).map(adminView), counts, today });
+    return send(res, 200, { bookings: list.slice(0, 300).map((x) => { const v = adminView(x); if (v.inspection) v.inspection = { done: !!v.inspection.custSig }; return v; }), counts, today });
   }
   if (p === '/api/admin/bookings' && m === 'POST') {
     try {
@@ -776,6 +776,29 @@ function applyAction(b, body, who) {
     addHistory(b, `Rescheduled to ${body.date} ${body.time}`, who);
   } else if (a === 'checklist') {
     for (const k of ['called', 'details', 'payment']) if (k in body) b.checklist[k] = !!body[k];
+    b.updatedAt = nowIso();
+  } else if (a === 'inspection') {
+    const old = b.inspection || {};
+    if (body.unlock) {
+      if (!old.custSig) throw new Error('Not signed');
+      b.inspection = { ...old, custSig: '', detSig: '', signedAt: null };
+      addHistory(b, 'Pre-inspection unlocked for editing', who, false);
+      b.updatedAt = nowIso(); return;
+    }
+    if (old.custSig) throw new Error('Inspection is signed and locked. Unlock it to edit.');
+    const items = {};
+    for (let i = 1; i <= 30; i++) { const v = body.items && body.items[i]; if (['g', 'm', 'p'].includes(v)) items[i] = v; }
+    const pins = (Array.isArray(body.pins) ? body.pins : []).slice(0, 40).map((p) => ({
+      n: Math.min(30, Math.max(1, Math.round(Number(p.n)) || 1)), view: ['top', 'left', 'right', 'front', 'back'].includes(p.view) ? p.view : 'top',
+      x: Math.min(100, Math.max(0, Number(p.x) || 0)), y: Math.min(100, Math.max(0, Number(p.y) || 0)),
+    }));
+    const sig = (s) => (typeof s === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length < 40000 ? s : '');
+    const custSig = sig(body.custSig), detSig = sig(body.detSig);
+    b.inspection = {
+      body: ['sedan', 'hatchback', 'suv', 'pickup', 'van'].includes(body.body) ? body.body : 'sedan', items, pins, notes: clean(body.notes, 1000), recs: clean(body.recs, 1000), detailer: clean(body.detailer, 60), mileage: clean(body.mileage, 20),
+      custSig, detSig, signedAt: custSig ? nowIso() : null, updatedAt: nowIso(),
+    };
+    if (custSig) addHistory(b, 'Pre-inspection signed by customer', who, false);
     b.updatedAt = nowIso();
   } else if (a === 'reminded') {
     b.reminded = body.value === false ? null : nowIso();

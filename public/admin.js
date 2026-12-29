@@ -57,7 +57,7 @@ function connect() {
     if (document.hidden) return;
     const before = JSON.stringify(COUNTS);
     await refreshCounts();
-    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|promos|reports)/.test(location.hash) && !dlg.open) route(true);
+    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|promos|reports|inspect)/.test(location.hash) && !dlg.open) route(true);
   }, 20000);
   ES = { close: () => clearInterval(t) };
 }
@@ -127,7 +127,7 @@ async function route(silent) {
   const view = $('#view');
   const seq = ++routeSeq;
   try {
-    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
+    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking, inspect: vInspect }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
     if (seq !== routeSeq) return;
     if (html != null) { if (silent && document.activeElement && /input|textarea|select/i.test(document.activeElement.tagName)) return; view.innerHTML = html; }
   } catch (ex) {
@@ -331,7 +331,8 @@ async function vBooking(ref) {
         <div class="row" style="margin-top:8px"><input id="pamt" type="number" min="0" step="0.01" placeholder="Amount"><select id="pmeth"><option>Cash</option><option>GCash</option><option>Maya</option><option>Card</option><option>Bank Transfer</option></select><button class="btn" data-pay style="flex:0 0 auto">Record payment</button></div>
         <p class="muted small" style="margin-top:8px">Balance due: <b style="color:var(--text)">${peso(Math.max(t.balance, 0))}</b> of ${peso(t.total)}</p>
         ${b.deposit ? `<p class="small" style="margin-top:6px">Deposit (${b.deposit.percent}%): <b>${peso(b.deposit.amount)}</b> · ${b.deposit.paid ? '<span class="tag">✓ Received</span>' : `<span class="tag">Not received</span> <button class="btn sm" data-dep="${b.deposit.amount}">Record deposit</button>`}</p>` : ''}
-        <a class="btn sm" target="_blank" href="/track/${b.ref}">View customer page / print invoice</a></div></div>
+        <a class="btn sm" target="_blank" href="/track/${b.ref}">View customer page / print invoice</a></div>
+      <div class="card"><h3>Pre-inspection ${b.inspection && b.inspection.custSig ? '<span class="tag">✓ Signed</span>' : b.inspection ? '<span class="tag">Draft</span>' : ''}</h3><p class="muted small">Record the car's condition before service, with damage pins and customer signature.</p><a class="btn" href="#/inspect/${b.ref}">${b.inspection ? 'Open inspection' : 'Start inspection'}</a></div></div>
     <div class="stack">
       <div class="card"><h3>Verification call</h3>${[['called', 'Called customer'], ['details', 'Details confirmed'], ['payment', 'Payment arranged']].map(([k, l]) => `<label class="chk"><input type="checkbox" data-ck="${k}" ${b.checklist[k] ? 'checked' : ''}> ${l}</label>`).join('')}
         <label>Contact log</label>${b.contactLog.map((c) => `<p class="small"><span class="muted">${fmtStamp(c.at)} · ${esc(c.by)}</span><br>${esc(c.text)}</p>`).join('')}
@@ -540,6 +541,120 @@ async function vSettings() {
     <button class="btn primary">Save settings</button></form>
     <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;
 }
+
+/* ---------- pre-inspection ---------- */
+const INSP_ITEMS = ['Deep Scratches', 'Light Scratches', 'Swirls / Holograms', 'Clear Coat Failure', 'Paint Chips', 'Paint Oxidation', 'Dents / Dings', 'Body Rust', 'Bumper Damage', 'Wheel Damage', 'Cracked Windshield', 'Trunk / Bed Damage', 'Ripped / Torn Flooring', 'Ripped / Torn Seating', 'Windshield Scratches / Chips', 'Emblem Damaged / Missing', 'Decal Damaged / Missing', 'Cracked Headlight / Tail Light', 'Fogged Headlight / Tail Light', 'Tire Pressure', 'Waterspot Density', 'Floor Cleanliness', 'Seat Cleanliness', 'Glass Cleanliness', 'Engine Bay Cleanliness', 'Interior Cleanliness', 'Exterior Cleanliness', 'Dash / Console Cleanliness', 'Interior Odor', 'Pet Hair'];
+const BODY_TYPES = { sedan: 'Sedan', hatchback: 'Hatchback', suv: 'SUV / Crossover', pickup: 'Pickup truck', van: 'Van / Minibus' };
+const INSP_RECS = ['Full detail advised', 'Clay bar + polish advised', 'Ceramic coating advised', 'Headlight restoration advised', 'Interior deep clean advised', 'Pet hair removal extra charge', 'Pre-existing damage noted, not caused by service'];
+let INSP = null, ACTIVE = 1, LOCK = false;
+const SIDE = {
+  sedan: 'M8 56 L8 44 Q10 40 30 38 L55 22 Q60 18 70 18 L125 18 Q135 18 142 24 L160 38 Q188 40 192 46 L192 56 Z',
+  hatchback: 'M10 56 L10 44 Q12 40 32 38 L58 20 Q62 17 72 17 L140 17 Q150 17 156 26 L180 42 Q192 44 192 50 L192 56 Z',
+  suv: 'M8 56 L8 42 Q10 38 30 36 L52 16 Q56 12 66 12 L158 12 Q166 12 168 20 L186 36 Q192 38 192 46 L192 56 Z',
+  pickup: 'M6 56 L6 42 Q8 38 28 36 L52 16 Q56 12 66 12 L104 12 L108 34 L194 34 L194 56 Z',
+  van: 'M8 56 L8 40 Q10 36 28 34 L48 14 Q52 10 62 10 L184 10 Q192 10 192 18 L192 56 Z',
+};
+// top view: [length, windshield y1, y2, rear glass y1, y2, bed y]
+const TOP = { sedan: [200, 48, 68, 122, 140, 0], hatchback: [180, 46, 66, 126, 138, 0], suv: [200, 46, 66, 150, 168, 0], pickup: [240, 46, 66, 100, 112, 124], van: [240, 34, 56, 214, 226, 0] };
+const FRONT_ROOF = { sedan: 22, hatchback: 20, suv: 10, pickup: 12, van: 4 };
+const WH = 'fill="#222" stroke="#ccc" stroke-width="1.5"';
+function carSvg(view, type) {
+  const st = 'fill="none" stroke="#ddd" stroke-width="2" stroke-linejoin="round"';
+  if (view === 'top') {
+    const [H, w1, w2, r1, r2, bed] = TOP[type];
+    return { vb: `0 0 80 ${H}`, w: 80, h: H, svg: `<rect x="3" y="${H * .16}" width="9" height="28" rx="3" ${WH}/><rect x="68" y="${H * .16}" width="9" height="28" rx="3" ${WH}/><rect x="3" y="${H * .74}" width="9" height="28" rx="3" ${WH}/><rect x="68" y="${H * .74}" width="9" height="28" rx="3" ${WH}/><rect x="11" y="5" width="58" height="${H - 10}" rx="22" ${st}/><path d="M18 ${w1} Q40 ${w1 - 6} 62 ${w1} L58 ${w2} L22 ${w2} Z" ${st}/><path d="M22 ${r1} L58 ${r1} L62 ${r2} Q40 ${r2 + 5} 18 ${r2} Z" ${st}/>${bed ? `<rect x="17" y="${bed}" width="46" height="${H - bed - 14}" rx="4" ${st}/>` : `<line x1="22" y1="${w2 + 3}" x2="58" y2="${w2 + 3}" ${st} stroke-width="1"/>`}` };
+  }
+  if (view === 'left' || view === 'right') {
+    return { vb: '0 0 200 76', w: 200, h: 76, mirror: view === 'right', svg: `<path d="${SIDE[type]}" ${st}/><circle cx="45" cy="58" r="12" ${WH}/><circle cx="155" cy="58" r="12" ${WH}/>${type === 'pickup' ? `<line x1="108" y1="34" x2="108" y2="56" ${st} stroke-width="1"/>` : `<line x1="100" y1="${type === 'van' ? 12 : 20}" x2="100" y2="54" ${st} stroke-width="1"/>`}` };
+  }
+  const r = FRONT_ROOF[type], back = view === 'back';
+  return { vb: '0 0 100 80', w: 100, h: 80, svg: `<rect x="14" y="62" width="14" height="14" rx="3" ${WH}/><rect x="72" y="62" width="14" height="14" rx="3" ${WH}/><path d="M12 64 L12 42 Q14 36 24 34 L30 ${r + 8} Q32 ${r} 40 ${r} L60 ${r} Q68 ${r} 70 ${r + 8} L76 34 Q86 36 88 42 L88 64 Z" ${st}/><rect x="18" y="46" width="16" height="8" rx="3" ${st}/><rect x="66" y="46" width="16" height="8" rx="3" ${st}/><line x1="36" y1="${r + 6}" x2="36" y2="34" ${st} stroke-width="1"/>${back ? '' : '<rect x="38" y="52" width="24" height="8" rx="2" ' + st + ' stroke-width="1"/>'}` };
+}
+function drawInsp() {
+  const dia = $('#idia'), chk = $('#ichk'); if (!dia || !chk) return;
+  const cell = (v, label) => {
+    const c = carSvg(v, INSP.body);
+    const pins = INSP.pins.map((p, i) => p.view === v ? `<i class="pin" data-pi="${i}" style="left:${p.x}%;top:${p.y}%">${p.n}</i>` : '').join('');
+    return `<div class="vwc"><div class="muted small">${label}</div><div class="vw" data-view="${v}" style="aspect-ratio:${c.w}/${c.h}"><svg viewBox="${c.vb}" ${c.mirror ? 'style="transform:scaleX(-1)"' : ''}>${c.svg}</svg>${pins}</div></div>`;
+  };
+  dia.innerHTML = `<div class="iv">${cell('left', 'Left side')}${cell('right', 'Right side')}${cell('top', 'Top')}<div>${cell('front', 'Front')}${cell('back', 'Back')}</div></div>`;
+  chk.innerHTML = INSP_ITEMS.map((l, i) => {
+    const n = i + 1, v = INSP.items[n], cnt = INSP.pins.filter((p) => p.n === n).length;
+    return `<div class="irow"><button type="button" class="inum ${ACTIVE === n ? 'on' : ''}" data-n="${n}" title="Select to place damage pins">${n}</button><span class="il">${esc(l)}${cnt ? ` <span class="muted small">· ${cnt} pin${cnt > 1 ? 's' : ''}</span>` : ''}</span><span class="cond">${[['g', 'Good'], ['m', 'Mod'], ['p', 'Poor']].map(([k, t]) => `<button type="button" class="c-${k} ${v === k ? 'on' : ''}" data-i="${n}" data-v="${k}">${t}</button>`).join('')}</span></div>`;
+  }).join('');
+}
+function initSig() {
+  $$('.sigc').forEach((c) => {
+    if (c.dataset.img) return;
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.strokeStyle = '#000'; x.lineWidth = 2.5; x.lineCap = 'round';
+    let down = false;
+    const pos = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) * c.width / r.width, (e.clientY - r.top) * c.height / r.height]; };
+    c.onpointerdown = (e) => { down = true; c.setPointerCapture(e.pointerId); const [a, b] = pos(e); x.beginPath(); x.moveTo(a, b); c.dataset.drawn = '1'; };
+    c.onpointermove = (e) => { if (!down) return; const [a, b] = pos(e); x.lineTo(a, b); x.stroke(); };
+    c.onpointerup = c.onpointercancel = () => { down = false; };
+  });
+}
+async function vInspect(ref) {
+  const b = await api('/admin/bookings/' + ref);
+  const ins = b.inspection || {};
+  LOCK = !!ins.custSig;
+  INSP = { body: ins.body || { S: 'hatchback', M: 'sedan', L: 'suv', XL: 'van' }[b.size] || 'sedan', items: { ...(ins.items || {}) }, pins: [...(ins.pins || [])] };
+  ACTIVE = 1;
+  const dis = LOCK ? 'disabled' : '';
+  const sig = (id, img, label) => `<div><label>${label}</label>${img ? `<img class="sigimg" src="${img}" alt="${label}">` : `<canvas class="sigc" id="${id}" width="320" height="110"></canvas><button type="button" class="btn sm noprint" data-sigclear="${id}">Clear</button>`}</div>`;
+  setTimeout(() => { drawInsp(); if (!LOCK) initSig(); });
+  const v = b.vehicle || {};
+  return `<div id="ib" data-ref="${b.ref}"><a class="muted small noprint" href="#/b/${b.ref}">‹ Back to booking</a>
+    <div class="printhead"><img src="/img/logo-full.png" alt="CGR" style="height:44px"><div><b>CGR Carwash &amp; Autodetailing</b><br><span class="small">Pre-Inspection Checklist</span></div></div>
+    <div class="row noprint" style="align-items:center;justify-content:space-between;margin-top:6px"><h1 style="margin:0">Pre-inspection ${LOCK ? '<span class="tag">✓ Signed &amp; locked</span>' : ''}</h1><div style="flex:0 0 auto;display:flex;gap:8px"><button class="btn" data-print>🖨 Print / PDF</button>${LOCK ? '<button class="btn danger" data-unlock>Unlock to edit</button>' : ''}</div></div>
+    <div class="card" style="margin-top:12px"><dl class="kv"><dt>Order</dt><dd>${esc(b.ref)}</dd><dt>Customer</dt><dd>${esc(b.name)}</dd><dt>Vehicle</dt><dd>${esc([v.make, v.plate].filter(Boolean).join(' · ') || '—')} (size ${b.size})</dd><dt>Date</dt><dd>${fmtDate(b.date)}</dd></dl>
+      <div class="row"><div><label>Vehicle type (changes the diagram)</label><select id="ibody" ${dis}>${Object.entries(BODY_TYPES).map(([k, l]) => `<option value="${k}" ${INSP.body === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label>Detailer</label><input id="idet" value="${esc(ins.detailer || '')}" ${dis}></div><div><label>Mileage (optional)</label><input id="imil" value="${esc(ins.mileage || '')}" ${dis}></div></div></div>
+    <div class="card"><h3>Damage map</h3><p class="muted small noprint">${LOCK ? 'Locked.' : 'Select a number on the checklist, then tap the car to drop a pin. Tap a pin to remove it.'}</p><div id="idia"></div></div>
+    <div class="card"><h3>Condition <span class="muted small">· Good / Moderate / Poor</span></h3><div id="ichk"></div></div>
+    <div class="card"><label>Notes</label><textarea id="inotes" rows="3" ${dis}>${esc(ins.notes || '')}</textarea>
+      <label>Recommendations</label><textarea id="irecs" rows="3" ${dis}>${esc(ins.recs || '')}</textarea>
+      ${LOCK ? '' : `<div class="noprint" style="margin-top:6px">${INSP_RECS.map((r, i) => `<button type="button" class="btn sm" data-rec="${i}" style="margin:0 6px 6px 0">+ ${esc(r)}</button>`).join('')}</div>`}</div>
+    <div class="card"><p class="small">We have checked these qualities to acknowledge their presence and condition prior to service.</p><div class="row">${sig('sigc', ins.custSig, 'Customer signature')}${sig('sigd', ins.detSig, 'Detailer signature')}</div>
+      ${LOCK ? `<p class="muted small">Signed ${fmtStamp(ins.signedAt)}</p>` : '<div class="row noprint" style="margin-top:12px"><button class="btn" data-isave style="flex:0 0 auto">Save draft</button><button class="btn primary" data-isign style="flex:0 0 auto">Sign &amp; lock</button></div><p class="muted small noprint">Signing locks the record. Drafts do not keep signatures.</p>'}</div></div>`;
+}
+document.addEventListener('click', async (e) => {
+  const ib = e.target.closest('#ib'); if (!ib) return;
+  const t = e.target, ref = ib.dataset.ref;
+  if (t.closest('[data-print]')) return window.print();
+  if (t.closest('[data-unlock]')) {
+    if (!confirm('Unlock this inspection? The signatures will be cleared and must be signed again.')) return;
+    try { await act(ref, { action: 'inspection', unlock: true }); route(); } catch (ex) { toast(ex.message); }
+    return;
+  }
+  if (LOCK) return;
+  const clr = t.closest('[data-sigclear]');
+  if (clr) { const c = document.getElementById(clr.dataset.sigclear), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); delete c.dataset.drawn; return; }
+  const n = t.closest('[data-n]'); if (n) { ACTIVE = +n.dataset.n; return drawInsp(); }
+  const cv = t.closest('[data-i]');
+  if (cv) { const i = cv.dataset.i; if (INSP.items[i] === cv.dataset.v) delete INSP.items[i]; else INSP.items[i] = cv.dataset.v; return drawInsp(); }
+  const rc = t.closest('[data-rec]');
+  if (rc) { const a = $('#irecs'), r = INSP_RECS[+rc.dataset.rec]; a.value = (a.value ? a.value + '\n' : '') + r; return; }
+  const pin = t.closest('[data-pi]');
+  if (pin) { INSP.pins.splice(+pin.dataset.pi, 1); return drawInsp(); }
+  const vw = t.closest('.vw');
+  if (vw) {
+    const r = vw.getBoundingClientRect();
+    INSP.pins.push({ n: ACTIVE, view: vw.dataset.view, x: Math.round((e.clientX - r.left) / r.width * 1000) / 10, y: Math.round((e.clientY - r.top) / r.height * 1000) / 10 });
+    if (!INSP.items[ACTIVE]) INSP.items[ACTIVE] = 'p';
+    return drawInsp();
+  }
+  const save = t.closest('[data-isave]') || t.closest('[data-isign]');
+  if (save) {
+    const signing = !!t.closest('[data-isign]'), cs = $('#sigc'), ds = $('#sigd');
+    if (signing && !cs.dataset.drawn) return toast('Customer signature is required.');
+    const body = { action: 'inspection', ...INSP, detailer: $('#idet').value, mileage: $('#imil').value, notes: $('#inotes').value, recs: $('#irecs').value };
+    if (signing) { body.custSig = cs.toDataURL('image/png'); if (ds.dataset.drawn) body.detSig = ds.toDataURL('image/png'); if (!confirm('Sign and lock this inspection?')) return; }
+    try { await act(ref, body); toast(signing ? 'Signed & locked' : 'Draft saved'); route(); } catch (ex) { toast(ex.message); }
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'ibody' && INSP) { INSP.body = e.target.value; drawInsp(); }
+});
 
 boot();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

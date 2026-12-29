@@ -331,11 +331,21 @@ async function pageTrack(ref, isNew) {
 }
 
 /* ---------- router ---------- */
+let navCount = 0;
+function setBack(p) {
+  navCount++;
+  let bar = document.getElementById('backbar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'backbar'; app.before(bar); }
+  bar.hidden = p === '/';
+  bar.innerHTML = p === '/' ? '' : '<button class="backbtn" type="button">&#8592; Back</button>';
+  if (bar.firstChild) bar.firstChild.onclick = () => { if (navCount > 1) history.back(); else go('/'); };
+}
 function route() {
   if (stream) { stream.close(); stream = null; }
   app.onclick = app.onchange = app.onsubmit = null;
   renderChrome();
   const p = path();
+  setBack(p);
   const t = /^\/track\/([^/]+)$/.exec(p);
   document.title = 'CGR Carwash & Autodetailing';
   if (p === '/') pageHome();

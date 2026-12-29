@@ -117,7 +117,16 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------- router ---------- */
 addEventListener('hashchange', () => route());
-let routeSeq = 0;
+let routeSeq = 0, navCount = 0;
+function setBack(page, arg) {
+  let bar = $('#backbar');
+  if (!bar) { bar = document.createElement('div'); bar.id = 'backbar'; $('#view').before(bar); }
+  const parent = page === 'inspect' ? '#/b/' + arg : page === 'b' ? '#/bookings' : '#/dashboard';
+  const home = !page || page === 'dashboard';
+  bar.hidden = home;
+  bar.innerHTML = home ? '' : '<button class="backbtn" type="button">&#8592; Back</button>';
+  if (bar.firstChild) bar.firstChild.onclick = () => { if (navCount > 1) history.back(); else location.hash = parent; };
+}
 async function route(silent) {
   if (!ME) return;
   const h = location.hash.slice(2) || 'dashboard';
@@ -126,6 +135,7 @@ async function route(silent) {
   $$('[data-p]').forEach((a) => a.classList.toggle('active', a.dataset.p === (page === 'b' ? 'bookings' : page)));
   const view = $('#view');
   const seq = ++routeSeq;
+  if (!silent) { navCount++; setBack(page, arg); }
   try {
     const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking, inspect: vInspect }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
     if (seq !== routeSeq) return;
@@ -319,7 +329,7 @@ async function vBooking(ref) {
   const sorted = [rec, ...QRS.filter((q) => q !== rec)];
   const photoGrid = (k) => (b.photos || []).filter((p) => p.kind === k).map((p) => `<div class="ph"><img src="${esc(p.url)}" alt="${k}"><button class="btn sm" data-delph="${p.id}" aria-label="Delete photo">✕</button></div>`).join('');
   const tpl = null;
-  return `<div data-ref="${b.ref}" data-status="${b.status}" id="bd"><a class="muted small" href="#/bookings">‹ All bookings</a>
+  return `<div data-ref="${b.ref}" data-status="${b.status}" id="bd">
     <div class="row" style="align-items:center;justify-content:space-between;margin-top:6px"><div><h1 style="margin:0">${esc(b.name)}</h1><div class="muted">${esc(b.ref)} ${badge(b.status)}</div></div>
     <div style="flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap">${flow.map(([s, l, p, d]) => `<button class="btn ${p ? 'primary' : ''} ${d ? 'danger' : ''}" data-st="${s}">${l}</button>`).join('')}</div></div>
     ${(() => { const ST = ['pending', 'approved', 'confirmed', 'in_service', 'ready', 'completed'], LB = ['Pending', 'Approved', 'Confirmed', 'In service', 'Ready', 'Done'], i = ST.indexOf(b.status); return i < 0 ? '' : `<div class="steps">${ST.map((s, k) => `<div class="step ${k < i ? 'done' : ''} ${k === i ? 'cur' : ''}"><i></i><span>${LB[k]}</span></div>`).join('')}</div>`; })()}
@@ -578,7 +588,7 @@ async function vInspect(ref) {
   const sig = (id, img, label) => `<div><label>${label}</label>${img ? `<img class="sigimg" src="${img}" alt="${label}">` : `<canvas class="sigc" id="${id}" width="320" height="110"></canvas><button type="button" class="btn sm noprint" data-sigclear="${id}">Clear</button>`}</div>`;
   setTimeout(() => { drawInsp(); if (!LOCK) initSig(); });
   const v = b.vehicle || {};
-  return `<div id="ib" data-ref="${b.ref}"><a class="muted small noprint" href="#/b/${b.ref}">‹ Back to booking</a>
+  return `<div id="ib" data-ref="${b.ref}">
     <div class="printhead"><img src="/img/logo-full.png" alt="CGR" style="height:44px"><div><b>CGR Carwash &amp; Autodetailing</b><br><span class="small">Pre-Inspection Checklist</span></div></div>
     <div class="row noprint" style="align-items:center;justify-content:space-between;margin-top:6px"><h1 style="margin:0">Pre-inspection ${LOCK ? '<span class="tag">✓ Signed &amp; locked</span>' : ''}</h1><div style="flex:0 0 auto;display:flex;gap:8px"><button class="btn" data-print>🖨 Print / PDF</button>${LOCK ? '<button class="btn danger" data-unlock>Unlock to edit</button>' : ''}</div></div>
     <div class="card" style="margin-top:12px"><dl class="kv"><dt>Order</dt><dd>${esc(b.ref)}</dd><dt>Customer</dt><dd>${esc(b.name)}</dd><dt>Vehicle</dt><dd>${esc([v.make, v.plate].filter(Boolean).join(' · ') || '—')} (size ${b.size})</dd><dt>Date</dt><dd>${fmtDate(b.date)}</dd></dl>

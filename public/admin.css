@@ -142,3 +142,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--silver);outline:0}
   .cond button,.inum{-webkit-print-color-adjust:exact;print-color-adjust:exact}
   .card,.irow{break-inside:avoid}
 }
+.vw[data-view=top]{max-width:150px;margin:0 auto}
+.vw[data-view=front],.vw[data-view=back]{max-width:240px}
+.vw[data-view=left],.vw[data-view=right]{max-width:420px}
+.vwc{margin-bottom:6px}

@@ -68,7 +68,7 @@ function invoiceHtml(v) {
     <table style="margin-top:12px">
       <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Price</th></tr></thead>
       <tbody>
-        ${inv.lines.map((l) => `<tr><td>${esc(l.desc)}</td><td class="num">${l.qty}</td><td class="num">${peso(l.price * l.qty)}</td></tr>`).join('')}
+        ${inv.lines.map((l) => `<tr><td>${esc(l.desc)}${l.includes ? `<div class="muted small" style="margin-top:2px">${l.includes.map(esc).join(' · ')}</div>` : ''}</td><td class="num">${l.qty}</td><td class="num">${peso(l.price * l.qty)}</td></tr>`).join('')}
         <tr><td colspan="2" class="muted">Subtotal</td><td class="num">${peso(t.subtotal)}</td></tr>
         ${t.discount ? `<tr><td colspan="2" class="muted">Discount${inv.discount.type === 'percent' ? ` (${inv.discount.value}%)` : ''}</td><td class="num">${peso(-t.discount)}</td></tr>` : ''}
         ${inv.vatPercent ? `<tr><td colspan="2" class="muted">VAT (${inv.vatPercent}%)</td><td class="num">${peso(t.vat)}</td></tr>` : ''}

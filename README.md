@@ -33,3 +33,7 @@ The admin page and tracking page refresh by polling every 15–20 seconds.
 - **Print receipt**: the invoice's Print button gives a clean white receipt with logo, shop details and customer.
 - **Deposits**: Settings > set Deposit % and payment instructions (e.g. GCash). Customers see the deposit due on the track page; staff record it with one click.
 - **Reminders** page: tomorrow's and today's bookings with SMS/Copy and a Reminded mark.
+
+## Service editor and admin refresh
+- Admin > Services: edit name, group, tagline, description, inclusions, notes, prices, hours, Popular badge; add or delete services. Description and inclusions show on the Services page and on invoices.
+- Admin design refresh: grouped sidebar, status-colored rows, attention strip, booking progress steps, 5-tab mobile bar. PWA icons now use the CGR logo.

@@ -85,10 +85,12 @@ function serviceCards(withIncludes) {
   const groups = {};
   for (const s of CFG.services) (groups[s.group] = groups[s.group] || []).push(s);
   return Object.entries(groups).map(([g, list]) => `<div class="group-title">${esc(g)}</div><div class="grid">${list.map((s) => `
-    <div class="card svc" id="${s.id}"><h3 style="margin:0">${esc(s.name)}</h3><div class="muted small">${esc(s.tagline || '')}${s.warranty ? ' · ' + esc(s.warranty) + ' warranty' : ''}</div>
+    <div class="card svc" id="${s.id}"><h3 style="margin:0">${esc(s.name)}${s.popular ? ' <span class="tag">Popular</span>' : ''}</h3><div class="muted small">${esc(s.tagline || '')}${s.warranty ? ' · ' + esc(s.warranty) + ' warranty' : ''}</div>
+    ${s.description ? `<p class="small" style="margin:8px 0 0">${esc(s.description)}</p>` : ''}
     <div class="price">${s.priceNote ? esc(s.priceNote) : 'from ' + peso(minPrice(s))}</div>
     ${s.priceNote ? '' : `<table class="small"><tr>${CFG.sizes.map((z) => `<th>${z.id}</th>`).join('')}</tr><tr>${CFG.sizes.map((z) => `<td>${peso(s.prices[z.id])}</td>`).join('')}</tr></table>`}
-    ${withIncludes && s.includes.length ? `<ul>${s.includes.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+    ${withIncludes && s.includes.length ? `<details style="margin-top:8px" open><summary class="small muted" style="cursor:pointer">What's included</summary><ul>${s.includes.map((i) => `<li>${esc(i)}</li>`).join('')}</ul></details>` : ''}
+    ${withIncludes && s.notes ? `<p class="muted small">Note: ${esc(s.notes)}</p>` : ''}
     <div style="margin-top:auto;padding-top:10px"><a class="btn sm" href="/book?s=${s.id}" data-link>Book this</a></div></div>`).join('')}</div>`).join('');
 }
 

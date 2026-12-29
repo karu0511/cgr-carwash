@@ -80,6 +80,29 @@ async function loadDb() {
     else { db = seedDb(); dbVersion = 0; dirty = true; await seedAdmin(); await flushDb(true); return; }
   }
   if (!db.admins.length) { await seedAdmin(); if (USE_SB) await flushDb(); }
+  if (fillDefaultDescriptions()) { dirty = true; if (!USE_SB) save(); else await flushDb(); }
+}
+const DEFAULT_INFO = {
+  ceramic: { description: 'A long-lasting protective layer bonded to your paint. It gives deep gloss, makes washing easier and helps repel water, dirt and UV.', includes: ['Full exterior wash and decontamination', 'Paint prep and polish', '2-layer SiO₂ ceramic coating', 'Curing and final inspection'], notes: 'Paint condition may affect final results. Avoid washing for the first few days.' },
+  graphene: { description: 'A graphene-ceramic hybrid coating with stronger heat and water-spot resistance and a slick, glossy finish.', includes: ['Full exterior wash and decontamination', 'Paint prep and polish', '2-layer graphene-ceramic coating', 'Curing and final inspection'], notes: 'Paint condition may affect final results. Avoid washing for the first few days.' },
+  exterior: { description: 'Restores the look of your paint with polishing and a protective seal, plus a thorough exterior clean.', notes: 'Deep scratches may need extra work and a separate quote.' },
+  interior: { description: 'A deep clean of your cabin to remove dirt, stains and odors, leaving it fresh and sanitized.', notes: 'Heavy stains, pet hair or odor treatment may be charged as add-ons.' },
+  polish: { description: 'A single-step polish that boosts gloss and removes light swirl marks.' },
+  signature: { description: 'Our complete wash, inside and out. A great regular clean for any car.', notes: 'Heavy mud or pet hair may be charged extra.' },
+  engine: { description: 'Safe cleaning of the engine bay to remove grease and dust.' },
+  headlight: { description: 'Removes yellowing and haze from headlight lenses for clearer, brighter light.' },
+};
+function fillDefaultDescriptions() {
+  let changed = false;
+  for (const s of db.services) {
+    const d = DEFAULT_INFO[s.id];
+    if (!d || s.description !== undefined) continue;
+    s.description = d.description;
+    if (d.notes && s.notes === undefined) s.notes = d.notes;
+    if (d.includes && (!s.includes || !s.includes.length)) s.includes = d.includes;
+    changed = true;
+  }
+  return changed;
 }
 function save() {
   if (USE_SB) { dirty = true; return; }
@@ -259,7 +282,12 @@ function publicView(b) {
   };
   if (b.invoice.visible) {
     view.invoice = {
-      number: 'INV-' + b.ref, lines: b.invoice.lines, discount: b.invoice.discount, vatPercent: b.invoice.vatPercent,
+      number: 'INV-' + b.ref,
+      lines: b.invoice.lines.map((l) => {
+        const s = l.kind === 'service' ? db.services.find((x) => l.desc.startsWith(x.name + ' (')) : null;
+        return s && Array.isArray(s.includes) && s.includes.length ? { ...l, includes: s.includes } : l;
+      }),
+      discount: b.invoice.discount, vatPercent: b.invoice.vatPercent,
       payments: b.invoice.payments.map((p) => ({ amount: p.amount, method: p.method, date: p.date })),
       notes: b.invoice.notes, edited: b.invoice.edited, totals,
       stage: totals.payStatus === 'paid' ? 'receipt' : finalStates.includes(b.status) ? 'invoice' : 'estimate',
@@ -644,11 +672,23 @@ async function handle(req, res) {
   if (p === '/api/admin/services' && m === 'GET') return send(res, 200, { services: db.services, sizes: SIZES });
   if (p === '/api/admin/services' && m === 'PUT') {
     if (!Array.isArray(body.services)) return fail(res, 400, 'Bad data');
+    const GROUPS = ['Wash', 'Detailing', 'Coating', 'Add-on'];
     for (const ns of body.services) {
-      const s = findService(ns.id);
-      if (!s) continue;
+      let s = findService(ns.id);
+      if (ns.remove) { if (s) db.services = db.services.filter((x) => x !== s); continue; }
+      if (!s) {
+        if (!ns.isNew || !clean(ns.name, 80)) continue;
+        s = { id: 's' + crypto.randomBytes(4).toString('hex'), group: 'Wash', name: '', hours: 1, prices: {}, includes: [] };
+        for (const z of SIZES) s.prices[z.id] = 0;
+        db.services.push(s);
+      }
       s.disabled = !!ns.disabled;
       s.name = clean(ns.name, 80) || s.name;
+      if (GROUPS.includes(ns.group)) s.group = ns.group;
+      for (const k of ['tagline', 'warranty', 'priceNote']) if (typeof ns[k] === 'string') { const v = clean(ns[k], 120); if (v) s[k] = v; else delete s[k]; }
+      for (const k of ['description', 'notes']) if (typeof ns[k] === 'string') s[k] = clean(ns[k], 1000);
+      if (Array.isArray(ns.includes)) s.includes = ns.includes.map((x) => clean(x, 120)).filter(Boolean).slice(0, 30);
+      if (typeof ns.popular === 'boolean') s.popular = ns.popular;
       for (const k of Object.keys(s.prices)) if (ns.prices && Number(ns.prices[k]) >= 0) s.prices[k] = Number(ns.prices[k]);
       if (ns.hours > 0) s.hours = Number(ns.hours);
     }

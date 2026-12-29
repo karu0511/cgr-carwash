@@ -282,7 +282,7 @@ function publicView(b) {
   };
   const ins = b.inspection;
   if (ins && ins.showCust && db.settings.inspectionEnabled !== false) {
-    view.inspection = { body: ins.body, items: ins.items, pins: ins.pins.map((p) => p.n), notes: ins.notes, recs: ins.recs, detailer: ins.detailer, mileage: ins.mileage, signed: !!ins.custSig, signedAt: ins.signedAt };
+    view.inspection = { body: ins.body, items: ins.items, custom: ins.custom || '', pins: ins.pins.map((p) => p.n), notes: ins.notes, recs: ins.recs, detailer: ins.detailer, mileage: ins.mileage, signed: !!ins.custSig, signedAt: ins.signedAt };
   }
   if (b.invoice.visible) {
     view.invoice = {
@@ -798,15 +798,15 @@ function applyAction(b, body, who) {
     }
     if (old.custSig) throw new Error('Inspection is signed and locked. Unlock it to edit.');
     const items = {};
-    for (let i = 1; i <= 30; i++) { const v = body.items && body.items[i]; if (['g', 'm', 'p'].includes(v)) items[i] = v; }
+    for (let i = 1; i <= 31; i++) { const v = body.items && body.items[i]; if (['g', 'm', 'p'].includes(v)) items[i] = v; }
     const pins = (Array.isArray(body.pins) ? body.pins : []).slice(0, 40).map((p) => ({
-      n: Math.min(30, Math.max(1, Math.round(Number(p.n)) || 1)), view: ['top', 'left', 'right', 'front', 'back'].includes(p.view) ? p.view : 'top',
+      n: Math.min(31, Math.max(1, Math.round(Number(p.n)) || 1)), view: 'sheet',
       x: Math.min(100, Math.max(0, Number(p.x) || 0)), y: Math.min(100, Math.max(0, Number(p.y) || 0)),
     }));
     const sig = (s) => (typeof s === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length < 40000 ? s : '');
     const custSig = sig(body.custSig), detSig = sig(body.detSig);
     b.inspection = {
-      body: ['sedan', 'hatchback', 'suv', 'pickup', 'van'].includes(body.body) ? body.body : 'sedan', items, pins, notes: clean(body.notes, 1000), recs: clean(body.recs, 1000), detailer: clean(body.detailer, 60), mileage: clean(body.mileage, 20),
+      body: ['sedan', 'hatchback', 'suv', 'auv', 'pickup', 'van'].includes(body.body) ? body.body : 'sedan', items, pins, custom: clean(body.custom, 60), notes: clean(body.notes, 1000), recs: clean(body.recs, 1000), detailer: clean(body.detailer, 60), mileage: clean(body.mileage, 20),
       custSig, detSig, signedAt: custSig ? nowIso() : null, updatedAt: nowIso(),
       showCust: body.share !== undefined ? !!body.share : old.showCust !== undefined ? old.showCust : !!db.settings.inspectionOnTrack,
     };

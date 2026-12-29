@@ -258,7 +258,7 @@ function dirUrl() {
 function inspectionHtml(v) {
   const i = v.inspection; if (!i) return '';
   const L = { g: ['Good', 'ok'], m: ['Moderate', 'mid'], p: ['Poor', 'bad'] };
-  const rows = INSP_ITEMS.map((l, k) => [l, i.items[k + 1]]).filter((r) => r[1]);
+  const rows = INSP_ITEMS.concat([i.custom || 'Custom']).map((l, k) => [l, i.items[k + 1]]).filter((r) => r[1]);
   const flagged = rows.filter((r) => r[1] !== 'g'), good = rows.length - flagged.length;
   return `<div class="card"><h3 style="margin-top:0">Pre-service inspection ${i.signed ? '<span class="tag">&#10003; Signed</span>' : ''}</h3>
     <p class="muted small">The condition of your vehicle recorded before service${i.detailer ? ' by ' + esc(i.detailer) : ''}.</p>

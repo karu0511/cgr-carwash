@@ -260,6 +260,21 @@ function daySlots(date, durationHours, ignoreRef) {
 }
 
 /* ---------- views ---------- */
+function addMinutes(date, time, mins) {
+  const d = new Date(date + 'T' + time + ':00Z');
+  d.setUTCMinutes(d.getUTCMinutes() + Math.round(mins));
+  const p = d.toISOString();
+  return { date: p.slice(0, 10), time: p.slice(11, 16) };
+}
+function localParts(iso) {
+  const p = new Date(iso).toLocaleString('sv-SE', { timeZone: db.settings.timezone }).split(' ');
+  return { date: p[0], time: p[1].slice(0, 5) };
+}
+function etaFor(b) {
+  if (!['approved', 'confirmed', 'in_service', 'ready', 'reschedule'].includes(b.status) || !b.durationHours) return null;
+  const base = b.status === 'in_service' && b.startedAt ? localParts(b.startedAt) : { date: b.date, time: b.time };
+  return addMinutes(base.date, base.time, b.durationHours * 60);
+}
 function depositInfo(b, totals) {
   const pct = Math.min(100, Math.max(0, Number(db.settings.depositPercent) || 0));
   if (!pct) return null;
@@ -273,6 +288,7 @@ function publicView(b) {
     ref: b.ref, status: b.status, statusText: PUBLIC_TEXT[b.status], publicNote: b.publicNote || '',
     firstName: b.name.split(' ')[0], vehicle: b.vehicle, size: b.size, homeService: b.homeService,
     date: b.date, time: b.time, durationHours: b.durationHours,
+    startedAt: b.startedAt ? localParts(b.startedAt) : null, eta: etaFor(b),
     proposed: b.status === 'reschedule' ? b.proposed : null,
     createdAt: b.createdAt, updatedAt: b.updatedAt,
     timeline: b.history.filter((h) => h.public !== false).map((h) => ({ at: h.at, status: h.status })),
@@ -768,6 +784,8 @@ function applyAction(b, body, who) {
   if (a === 'status') {
     if (!STATUSES.includes(body.status)) throw new Error('Bad status');
     b.status = body.status;
+    if (b.status === 'in_service' && !b.startedAt) b.startedAt = nowIso();
+    if (b.status === 'ready' || b.status === 'completed') b.finishedAt = b.finishedAt || nowIso();
     if (typeof body.note === 'string') b.publicNote = clean(body.note, 300);
     if (b.status !== 'reschedule') b.proposed = null;
     addHistory(b, 'Status → ' + b.status + (b.publicNote ? ': ' + b.publicNote : ''), who);
@@ -780,6 +798,23 @@ function applyAction(b, body, who) {
     if (!/^\d{4}-\d\d-\d\d$/.test(body.date) || !/^\d\d:\d\d$/.test(body.time)) throw new Error('Choose date and time');
     b.date = body.date; b.time = body.time; b.proposed = null;
     addHistory(b, `Rescheduled to ${body.date} ${body.time}`, who);
+  } else if (a === 'duration') {
+    const h = Math.round(Number(body.hours) * 2) / 2;
+    if (!(h >= 0.5 && h <= 48)) throw new Error('Duration must be between 0.5 and 48 hours');
+    if (!body.force) {
+      const s = db.settings, hh = s.hours[dow(b.date)];
+      if (hh && !hh.closed) {
+        const start = toMin(b.time), len = Math.min(h * 60, toMin(hh.close) - start), step = s.slotMinutes, usage = {};
+        for (const o of db.bookings) {
+          if (o.ref === b.ref || o.date !== b.date || !ACTIVE.includes(o.status)) continue;
+          const os = toMin(o.time), ol = Math.min(o.durationHours * 60, toMin(hh.close) - os);
+          for (let t = os; t < os + ol; t += step) usage[t] = (usage[t] || 0) + 1;
+        }
+        for (let t = start; t < start + len; t += step) if ((usage[t] || 0) >= s.bays) throw new Error('Schedule clash: all bays are busy at ' + fromMin(t) + '. Confirm to apply anyway.');
+      }
+    }
+    b.durationHours = h;
+    addHistory(b, `Duration set to ${h}h`, who, false);
   } else if (a === 'checklist') {
     for (const k of ['called', 'details', 'payment']) if (k in body) b.checklist[k] = !!body[k];
     b.updatedAt = nowIso();

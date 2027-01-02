@@ -3,7 +3,7 @@ let CFG = null;
 const app = $('#app');
 let stream = null;
 
-const NAV = [['/', 'Home'], ['/services', 'Services'], ['/book', 'Book Now'], ['/track', 'Track Booking'], ['/contact', 'Contact']];
+const NAV = [['/', 'Home'], ['/services', 'Services'], ['/book', 'Book Now'], ['/track', 'Track Booking'], ['/contact', 'Contact'], ['/account', 'Account / Loyalty']];
 const lastRef = () => localStorage.getItem('cgr_ref');
 
 function path() { return location.pathname.replace(/\/+$/, '') || '/'; }
@@ -26,6 +26,7 @@ function renderChrome() {
       <a href="/book" data-link class="${act('/book')}">Book Now</a>
       <a href="/track" data-link class="${act('/track')}">Track Booking</a>
       <a href="/contact" data-link class="${act('/contact')}">Contact</a>
+    <a href="/account" data-link class="${act('/account')}">Account</a>
     </nav>
     <div class="nav-right">
       <span class="open-badge" id="openBadge"></span>
@@ -128,11 +129,161 @@ function pageContact() {
   </div></div>`;
 }
 
+/* ---------- account / loyalty ---------- */
+let ACCT = null, acctTab = 'card';
+const loadScript = (src) => new Promise((ok, no) => {
+  if (document.querySelector(`script[src="${src}"]`)) return ok();
+  const s = document.createElement('script');
+  s.src = src; s.async = true; s.onload = ok; s.onerror = () => no(new Error('Could not load the sign-in service.'));
+  document.head.appendChild(s);
+});
+const stampsHtml = (c) => {
+  const cols = c.goal <= 5 ? c.goal : Math.min(7, Math.ceil(c.goal / 2)), got = Math.min(c.stamps, c.goal);
+  let h = `<div class="lc-stamps" style="grid-template-columns:repeat(${cols},1fr)">`;
+  for (let i = 1; i <= c.goal; i++) h += `<div class="lc-s ${i <= got ? 'f' : ''}">${i <= got ? '&#10003;' : i}</div>`;
+  return h + '</div>';
+};
+
+async function pageAccount() {
+  app.innerHTML = '<div class="narrow"><p class="muted">Loading&hellip;</p></div>';
+  try { ACCT = await api('/me'); localStorage.setItem('cgr_acct', '1'); renderAccount(); }
+  catch (ex) {
+    if (ex.status !== 401) { app.innerHTML = `<div class="narrow"><p class="err">${esc(ex.message)}</p></div>`; return; }
+    ACCT = null; localStorage.removeItem('cgr_acct'); renderSignIn();
+  }
+}
+
+async function acctSignIn(pathName, body) {
+  const ref = localStorage.getItem('cgr_refcode');
+  ACCT = await api(pathName, { method: 'POST', body: { ...body, ...(ref ? { ref } : {}) } });
+  localStorage.setItem('cgr_acct', '1');
+  acctTab = 'card';
+  renderAccount();
+}
+
+async function renderSignIn() {
+  let c;
+  try { c = await api('/auth/config'); } catch { c = { google: null, apple: null }; }
+  const ref = localStorage.getItem('cgr_refcode');
+  app.innerHTML = `<div class="narrow"><h1>Account &amp; loyalty</h1><div class="card stack">
+    <p class="muted" style="margin-top:0">Sign in to see your loyalty card, your bookings and your referral code. You do not need an account to book or track.</p>
+    ${ref ? `<p class="small">Referral code <b>${esc(ref)}</b> will be applied to your new account.</p>` : ''}
+    <div id="emailbox" class="stack"></div>
+    <p class="muted small center" style="margin:4px 0">&mdash; or &mdash;</p>
+    ${c.google ? '<div id="gbtn" style="min-height:44px"></div>' : ''}
+    ${c.apple ? '<button class="btn block" id="abtn" type="button">Sign in with Apple</button>' : ''}
+    ${c.dev ? '<form id="devf" class="stack"><p class="tag">Dev login</p><input id="devemail" type="email" placeholder="email" required><input id="devname" placeholder="name"><button class="btn block">Dev sign in</button></form>' : ''}
+    <div class="err" id="err"></div>
+    <p class="small center"><a href="/book" data-link class="muted">Book without an account</a></p></div></div>`;
+  const err = (m) => { const e = $('#err'); if (e) e.textContent = m; };
+  let mail = '', cool = 0, coolT = null;
+  const emailStep1 = () => {
+    clearInterval(coolT);
+    $('#emailbox').innerHTML = '<form id="emf" class="stack"><label for="emailin">Email</label><input id="emailin" type="email" autocomplete="email" placeholder="you@example.com" required value="' + esc(mail) + '"><button class="btn primary block" id="emsend">Send code</button></form>';
+  };
+  const tick = () => {
+    const b = $('#emresend'); if (!b) return clearInterval(coolT);
+    b.disabled = cool > 0; b.textContent = cool > 0 ? 'Resend code (' + cool + 's)' : 'Resend code';
+    if (cool > 0) cool--; else clearInterval(coolT);
+  };
+  const emailStep2 = (note) => {
+    $('#emailbox').innerHTML = '<form id="emv" class="stack"><p class="small" style="margin:0">' + esc(note || 'We sent a 6-digit code to') + ' <b>' + esc(mail) + '</b>. Check your spam folder.</p><input id="emcode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required style="letter-spacing:4px;text-align:center;font-size:20px"><button class="btn primary block">Verify</button>'
+      + '<div class="row" style="justify-content:space-between"><button type="button" class="btn" id="emresend" style="flex:0 0 auto"></button><button type="button" class="btn" id="emchange" style="flex:0 0 auto">Use a different email</button></div></form>';
+    clearInterval(coolT); cool = 30; tick(); coolT = setInterval(tick, 1000);
+    $('#emcode').focus();
+  };
+  const emailSend = async (resend) => {
+    err('');
+    const r = await api('/auth/email/start', { method: 'POST', body: { email: mail } });
+    emailStep2(r.devCode ? 'Dev code ' + r.devCode + ' for' : resend ? 'New code sent to' : '');
+  };
+  emailStep1();
+  if (c.google) {
+    loadScript('https://accounts.google.com/gsi/client').then(() => {
+      google.accounts.id.initialize({ client_id: c.google, callback: (r) => acctSignIn('/auth/google', { credential: r.credential }).catch((ex) => err(ex.message)) });
+      google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_black', size: 'large', text: 'continue_with', shape: 'rectangular', width: Math.min(320, ($('#gbtn').clientWidth || 320)) });
+    }).catch((ex) => err(ex.message));
+  }
+  app.onclick = async (e) => {
+    if (e.target.closest('#emchange')) { err(''); return emailStep1(); }
+    if (e.target.closest('#emresend')) { try { await emailSend(true); } catch (ex) { err(ex.message); } return; }
+    if (!e.target.closest('#abtn')) return;
+    try {
+      await loadScript('https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js');
+      AppleID.auth.init({ clientId: c.apple, scope: 'name email', redirectURI: location.origin + '/account', usePopup: true });
+      const r = await AppleID.auth.signIn();
+      const n = r.user && r.user.name;
+      await acctSignIn('/auth/apple', { id_token: r.authorization.id_token, name: n ? [n.firstName, n.lastName].filter(Boolean).join(' ') : '' });
+    } catch (ex) { if (!ex || ex.error !== 'popup_closed_by_user') err((ex && ex.message) || 'Apple sign-in was cancelled.'); }
+  };
+  app.onsubmit = async (e) => {
+    if (e.target.id === 'emf') {
+      e.preventDefault(); mail = $('#emailin').value.trim().toLowerCase();
+      const b = $('#emsend'); b.disabled = true;
+      try { await emailSend(false); } catch (ex) { err(ex.message); b.disabled = false; }
+      return;
+    }
+    if (e.target.id === 'emv') {
+      e.preventDefault(); const b = e.target.querySelector('button.primary'); b.disabled = true;
+      try { await acctSignIn('/auth/email/verify', { email: mail, code: $('#emcode').value.trim() }); } catch (ex) { err(ex.message); b.disabled = false; }
+      return;
+    }
+    if (e.target.id !== 'devf') return;
+    e.preventDefault();
+    try { await acctSignIn('/auth/dev', { email: $('#devemail').value, name: $('#devname').value }); } catch (ex) { err(ex.message); }
+  };
+}
+
+function renderAccount() {
+  const a = ACCT, c = a.card, me = a.customer;
+  const tabs = [['card', 'Loyalty card'], ['bk', 'My bookings'], ['ref', 'Refer a friend'], ['me', 'Account']];
+  const inv = `${location.origin}/book?ref=${me.code}`;
+  let body = '';
+  if (acctTab === 'card') {
+    const left = Math.max(0, c.goal - c.stamps);
+    body = `<div class="card"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:nowrap"><div><h2 style="margin:0">Hi, ${esc(me.name.split(' ')[0])}</h2><span class="muted small">Loyalty card</span></div><span class="tag">${c.visits} visit${c.visits === 1 ? '' : 's'}</span></div>
+      ${c.enabled ? `${stampsHtml(c)}<div class="lc-bar"><i style="width:${Math.min(100, c.stamps / c.goal * 100)}%"></i></div>
+      ${c.ready ? `<div class="lc-reward"><b>&#127873; ${esc(c.reward)} unlocked!</b><div class="muted small">Show the QR code below to redeem.</div></div>` : `<p class="muted" style="margin:12px 0 0">${left} more stamp${left === 1 ? '' : 's'} to: <b style="color:var(--text)">${esc(c.reward)}</b></p>`}
+      ${c.note ? `<p class="muted small" style="margin:6px 0 0">${esc(c.note)}</p>` : ''}` : '<p class="muted">Loyalty stamps are paused right now.</p>'}</div>
+      <div class="card center"><h3>Show this at the shop</h3><div class="lc-qr">${qrSvg(`${location.origin}/admin#/loyalty/${c.token}`)}</div><p class="muted small" style="margin:0">Staff scan this to add a stamp or redeem your reward.</p></div>
+      <div class="card"><h3>History</h3>${c.log.map((l) => `<div class="lc-row"><div>${esc(l.text)}<div class="muted small">${fmtStamp(l.at)}</div></div><span class="tag">${l.delta > 0 ? '+' : ''}${l.delta}</span></div>`).join('') || '<p class="muted small">No stamps yet. You earn 1 stamp for every completed service.</p>'}</div>`;
+  } else if (acctTab === 'bk') {
+    body = `<div class="card"><h3>My bookings</h3>${a.bookings.map((b) => `<a class="lc-row" href="/track/${esc(b.ref)}" data-link><div><b>${esc(b.services)}</b><div class="muted small">${esc(b.ref)} · ${fmtDate(b.date)} ${fmtTime(b.time)}</div></div>${badge(b.status)}</a>`).join('') || '<p class="muted small">No bookings found yet.</p>'}
+      <p class="muted small">Bookings are matched by your account email or the mobile number saved under Account.</p><a class="btn primary" href="/book" data-link style="margin-top:8px">+ Book again</a></div>`;
+  } else if (acctTab === 'ref') {
+    body = `<div class="card"><h2>Refer a friend</h2><p class="muted">When your friend completes their first job, you both get 1 stamp.</p>
+      <div class="lc-code">${esc(me.code)}</div><button class="btn primary block" data-copy="${esc(inv)}" type="button">Copy invite link</button></div>
+      ${me.canRefer ? `<div class="card"><h3>Have a friend's code?</h3><div class="row" style="flex-wrap:nowrap"><input id="refin" placeholder="CGR-XXXXX" style="text-transform:uppercase" value="${esc(localStorage.getItem('cgr_refcode') || '')}"><button class="btn" id="refgo" style="flex:0 0 auto" type="button">Apply</button></div><div class="err" id="err"></div></div>` : ''}
+      <div class="card"><h3>Your referrals</h3>${a.referrals.map((r) => `<div class="lc-row"><b>${esc(r.name)}</b><span class="muted small">${r.done ? 'Joined, 1st job done (+1 stamp)' : 'Joined, waiting for 1st job'}</span></div>`).join('') || '<p class="muted small">No referrals yet.</p>'}</div>`;
+  } else {
+    body = `<div class="card stack"><h3>Account</h3><dl class="lc-kv"><dt>Name</dt><dd>${esc(me.name)}</dd><dt>Email</dt><dd>${esc(me.email || '—')}</dd><dt>Sign-in</dt><dd>${esc(me.provider)}</dd></dl>
+      <form id="pf"><label for="phone">Mobile number (used to find your bookings)</label><div class="row" style="flex-wrap:nowrap"><input id="phone" type="tel" autocomplete="tel" placeholder="0917 123 4567" value="${esc(me.phone)}"><button class="btn primary" style="flex:0 0 auto">Save</button></div><div class="err" id="err"></div></form>
+      <button class="btn block" id="signout" type="button">Sign out</button></div>`;
+  }
+  app.innerHTML = `<div class="narrow"><div class="lc-tabs">${tabs.map(([k, l]) => `<button type="button" class="${acctTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>${body}</div>`;
+  const err = (m) => { const e = $('#err'); if (e) e.textContent = m; };
+  app.onclick = async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.tab) { acctTab = t.dataset.tab; renderAccount(); }
+    if (t.dataset.copy) copy(t.dataset.copy);
+    if (t.id === 'signout') { try { await api('/auth/logout', { method: 'POST', body: {} }); } catch { /* ignore */ } localStorage.removeItem('cgr_acct'); ACCT = null; acctTab = 'card'; renderSignIn(); }
+    if (t.id === 'refgo') {
+      try { ACCT = await api('/me/referral', { method: 'POST', body: { code: $('#refin').value } }); localStorage.removeItem('cgr_refcode'); toast('Referral applied'); renderAccount(); } catch (ex) { err(ex.message); }
+    }
+  };
+  app.onsubmit = async (e) => {
+    if (e.target.id !== 'pf') return;
+    e.preventDefault();
+    try { ACCT = await api('/me', { method: 'PUT', body: { phone: $('#phone').value } }); toast('Saved'); renderAccount(); } catch (ex) { err(ex.message); }
+  };
+}
+
 /* ---------- booking ---------- */
 function pageBook() {
   const pre = new URLSearchParams(location.search).get('s');
   const st = { step: 1, ids: new Set(pre ? [pre] : []), size: '', date: '', time: '', slots: null, hours: 1, geo: null, form: { home: false } };
   const today = new Date().toLocaleDateString('sv-SE', { timeZone: CFG.timezone });
+  if (localStorage.getItem('cgr_acct')) api('/me').then((a) => { const f = st.form; if (!f.name) f.name = a.customer.name; if (!f.phone) f.phone = a.customer.phone; for (const k of ['name', 'phone']) { const el = $('#' + k); if (el && !el.value) el.value = f[k] || ''; } }).catch(() => {});
   const svcTotal = () => [...st.ids].reduce((a, id) => a + (st.size ? CFG.services.find((s) => s.id === id).prices[st.size] : 0), 0);
   const fee = () => (st.form.home ? CFG.homeServiceFee || 0 : 0);
   const disc = () => (st.promo ? st.promo.discount : 0);
@@ -229,7 +380,7 @@ function pageBook() {
     e.preventDefault(); grab();
     const btn = $('#submit'); btn.disabled = true;
     try {
-      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, geo: st.form.home ? st.geo : null, website: ($('#website') || {}).value || '', notes: st.form.notes, promo: st.promo ? st.promo.code : '' } });
+      const r = await api('/bookings', { method: 'POST', body: { serviceIds: [...st.ids], size: st.size, date: st.date, time: st.time, name: st.form.name, phone: st.form.phone, make: st.form.make, plate: st.form.plate, homeService: st.form.home, address: st.form.address, geo: st.form.home ? st.geo : null, website: ($('#website') || {}).value || '', notes: st.form.notes, promo: st.promo ? st.promo.code : '', ref: localStorage.getItem('cgr_refcode') || undefined } });
       localStorage.setItem('cgr_ref', r.ref);
       renderChrome();
       go('/track/' + r.ref + '?new=1');
@@ -341,6 +492,8 @@ function setBack(p) {
   if (bar.firstChild) bar.firstChild.onclick = () => { if (navCount > 1) history.back(); else go('/'); };
 }
 function route() {
+  const rq = new URLSearchParams(location.search).get('ref');
+  if (rq && /^[A-Za-z0-9-]{4,20}$/.test(rq)) localStorage.setItem('cgr_refcode', rq.toUpperCase());
   if (stream) { stream.close(); stream = null; }
   app.onclick = app.onchange = app.onsubmit = null;
   renderChrome();
@@ -352,6 +505,7 @@ function route() {
   else if (p === '/services') pageServices();
   else if (p === '/book') pageBook();
   else if (p === '/contact') pageContact();
+  else if (p === '/account') pageAccount();
   else if (p === '/track') pageTrackSearch();
   else if (t) pageTrack(decodeURIComponent(t[1]).toUpperCase(), new URLSearchParams(location.search).get('new') === '1');
   else go('/');

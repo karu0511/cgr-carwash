@@ -79,6 +79,8 @@ async function loadDb() {
     if (rows.length) { db = rows[0].data; dbVersion = rows[0].version; }
     else { db = seedDb(); dbVersion = 0; dirty = true; await seedAdmin(); await flushDb(true); return; }
   }
+  db.customers = db.customers || [];
+  db.csessions = db.csessions || {};
   if (!db.admins.length) { await seedAdmin(); if (USE_SB) await flushDb(); }
   if (fillDefaultDescriptions()) { dirty = true; if (!USE_SB) save(); else await flushDb(); }
 }
@@ -486,6 +488,250 @@ function buildBooking(inp, byAdmin) {
   };
 }
 
+/* ---------- customer accounts & loyalty ---------- */
+const custs = () => (db.customers = db.customers || []);
+const csess = () => (db.csessions = db.csessions || {});
+const CSESSION_MS = 30 * 864e5;
+const sha = (v) => crypto.createHash('sha256').update(v).digest('hex');
+const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || 'Friend';
+const bookingSvc = (b) => b.invoice.lines.filter((l) => l.kind === 'service').map((l) => l.desc).join(' + ') || 'Service';
+const loy = () => {
+  const s = db.settings;
+  return { enabled: s.loyaltyEnabled !== false, goal: Math.min(50, Math.max(1, Math.floor(Number(s.loyaltyGoal)) || 5)), reward: clean(s.loyaltyReward, 100) || 'Free Interior Detail', note: clean(s.loyaltyNote, 400) };
+};
+const clientIds = () => ({
+  google: clean(db.settings.googleClientId, 200) || String(process.env.GOOGLE_CLIENT_ID || '').trim(),
+  apple: clean(db.settings.appleClientId, 200) || String(process.env.APPLE_CLIENT_ID || '').trim(),
+});
+const DEV_LOGIN = () => process.env.CGR_DEV_LOGIN === '1';
+function isSecure(req) {
+  return String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' || !!(req.socket && req.socket.encrypted) || !/^(localhost|127\.|\[::1\])/.test(req.headers.host || 'localhost');
+}
+function getCustomer(req) {
+  const mt = /(?:^|;\s*)cgr_cid=([A-Za-z0-9_-]{20,})/.exec(req.headers.cookie || '');
+  if (!mt) return null;
+  const ss = csess()[sha(mt[1])];
+  if (!ss || ss.exp < Date.now()) return null;
+  return custs().find((c) => c.id === ss.cid) || null;
+}
+function startSession(req, c) {
+  const now = Date.now(), ss = csess();
+  for (const k of Object.keys(ss)) if (ss[k].exp < now) delete ss[k];
+  const tok = crypto.randomBytes(32).toString('base64url');
+  ss[sha(tok)] = { cid: c.id, exp: now + CSESSION_MS };
+  return `cgr_cid=${tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${CSESSION_MS / 1000}${isSecure(req) ? '; Secure' : ''}`;
+}
+function endSession(req) {
+  const mt = /(?:^|;\s*)cgr_cid=([A-Za-z0-9_-]{20,})/.exec(req.headers.cookie || '');
+  if (mt) delete csess()[sha(mt[1])];
+  return `cgr_cid=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isSecure(req) ? '; Secure' : ''}`;
+}
+function newCode() {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  for (;;) {
+    let s = '';
+    for (const b of crypto.randomBytes(5)) s += A[b % A.length];
+    if (!custs().some((c) => c.code === 'CGR-' + s)) return 'CGR-' + s;
+  }
+}
+function upsertCustomer(provider, sub, email, name) {
+  email = clean(email, 100).toLowerCase();
+  let c = custs().find((x) => (x.identities || []).some((i) => i.provider === provider && i.sub === sub));
+  if (!c && email) c = custs().find((x) => x.email === email);
+  let created = false;
+  if (!c) {
+    c = { id: 'c' + crypto.randomBytes(6).toString('hex'), email, name: clean(name, 80) || email.split('@')[0] || 'Customer', provider, sub, identities: [], createdAt: nowIso(), phone: '', cardId: crypto.randomBytes(16).toString('base64url'), code: newCode(), stamps: 0, visits: 0, log: [], referredBy: null, refDone: false };
+    custs().push(c); created = true;
+  }
+  if (!c.identities.some((i) => i.provider === provider && i.sub === sub)) c.identities.push({ provider, sub });
+  if (!c.email && email) c.email = email;
+  return { c, created };
+}
+const ownsBooking = (c, b) => b.customerId ? b.customerId === c.id
+  : !!((c.email && b.email && String(b.email).trim().toLowerCase() === c.email) || (c.phone && b.phone && samePhone(c.phone, b.phone)));
+const findOwner = (b) => (b.customerId ? custs().find((c) => c.id === b.customerId) : custs().find((c) => ownsBooking(c, b))) || null;
+function logCard(c, text, delta) { c.log = c.log || []; c.log.unshift({ at: nowIso(), text: clean(text, 160), delta }); c.log = c.log.slice(0, 200); }
+const referralEligible = (c) => !c.referredBy && !(c.visits > 0) && !db.bookings.some((b) => b.stamped && ownsBooking(c, b));
+function attachReferral(c, code) {
+  code = normCode(code);
+  if (!code || !referralEligible(c)) return false;
+  const r = custs().find((x) => x.code === code);
+  if (!r || r.id === c.id || r.referredBy === c.id) return false;
+  c.referredBy = r.id;
+  return true;
+}
+function awardStamp(b) {
+  if (b.stamped || b.status !== 'completed' || !loy().enabled) return;
+  const c = findOwner(b);
+  if (!c) return;
+  b.stamped = true;
+  c.stamps = (c.stamps || 0) + 1; c.visits = (c.visits || 0) + 1;
+  logCard(c, `Stamp: ${bookingSvc(b)} (${b.ref})`, 1);
+  addHistory(b, 'Loyalty stamp earned by ' + c.name, 'system', false);
+  if (c.referredBy && !c.refDone) {
+    c.refDone = true;
+    const r = custs().find((x) => x.id === c.referredBy);
+    c.stamps += 1; logCard(c, 'Welcome stamp (joined through a referral)', 1);
+    if (r) { r.stamps = (r.stamps || 0) + 1; logCard(r, `Referral bonus: ${firstName(c.name)} completed a first job`, 1); }
+  }
+}
+function redeemCard(c, who, ref) {
+  const L = loy();
+  if (c.stamps < L.goal) throw new Error(`Needs ${L.goal} stamps, this card has ${c.stamps}.`);
+  let b = null, applied = 0;
+  if (ref) {
+    b = db.bookings.find((x) => x.ref === String(ref).toUpperCase());
+    if (!b) throw new Error('Booking not found.');
+    if (b.invoice.lines.some((l) => l.desc.startsWith('Loyalty reward'))) throw new Error('A loyalty reward is already on this invoice.');
+    const line = b.invoice.lines.find((l) => l.kind === 'service' && l.desc.startsWith('Interior Detailing'));
+    if (line) {
+      const t = invoiceTotals(b.invoice);
+      applied = money(Math.min(line.price * line.qty, Math.max(0, t.subtotal - t.discount)));
+      if (applied > 0) { b.invoice.lines.push({ desc: 'Loyalty reward: ' + L.reward, qty: 1, price: -applied, kind: 'custom' }); b.invoice.edited = true; }
+    }
+    addHistory(b, `Loyalty reward redeemed by ${c.name}${applied ? ' (-₱' + applied + ')' : ''}`, who, false);
+  }
+  c.stamps -= L.goal;
+  logCard(c, 'Redeemed: ' + L.reward + (b ? ' (' + b.ref + ')' : ''), -L.goal);
+  return applied;
+}
+function cardView(c) {
+  const L = loy();
+  return { token: c.cardId, code: c.code, stamps: c.stamps || 0, goal: L.goal, ready: (c.stamps || 0) >= L.goal, reward: L.reward, note: L.note, enabled: L.enabled, visits: c.visits || 0, log: (c.log || []).slice(0, 50) };
+}
+const referralsOf = (c) => custs().filter((x) => x.referredBy === c.id).map((x) => ({ name: firstName(x.name) + ' ' + (String(x.name).trim().split(/\s+/)[1] || '').slice(0, 1), done: !!x.refDone }));
+/* Customer-facing lists match only by account link or VERIFIED email; phone matches are unverified and never reveal booking refs. */
+const viewsBooking = (c, b) => b.customerId ? b.customerId === c.id : !!(c.email && b.email && String(b.email).trim().toLowerCase() === c.email);
+function bookingsOf(c, strict) {
+  return db.bookings.filter((b) => (strict ? viewsBooking(c, b) : ownsBooking(c, b))).sort((a, z) => z.createdAt.localeCompare(a.createdAt)).slice(0, 50)
+    .map((b) => ({ ref: b.ref, status: b.status, statusText: PUBLIC_TEXT[b.status], services: bookingSvc(b), date: b.date, time: b.time }));
+}
+function meView(c) {
+  return {
+    customer: { name: c.name, email: c.email, phone: c.phone || '', provider: c.provider, code: c.code, canRefer: referralEligible(c), referred: !!c.referredBy },
+    card: cardView(c), referrals: referralsOf(c), bookings: bookingsOf(c, true),
+  };
+}
+function loyaltyFor(b) {
+  const c = findOwner(b);
+  if (!c) return null;
+  const v = cardView(c);
+  return { token: c.cardId, name: c.name, stamps: v.stamps, goal: v.goal, ready: v.ready, reward: v.reward, enabled: v.enabled, applied: b.invoice.lines.some((l) => l.desc.startsWith('Loyalty reward')) };
+}
+
+/* ---------- email-code sign-in ---------- */
+const EMAIL_TTL = () => Number(process.env.CGR_EMAIL_TTL_MS) || 600000;
+const EMAIL_COOLDOWN = () => process.env.CGR_EMAIL_COOLDOWN_MS !== undefined ? Number(process.env.CGR_EMAIL_COOLDOWN_MS) : 30000;
+const EMAIL_HOURLY = 5;
+const validEmail = (e) => e.length <= 100 && /^[^@\s<>",;]+@[^@\s<>",;]+\.[^@\s<>",;]+$/.test(e);
+const emailCodes = () => (db.emailCodes = db.emailCodes || {});
+function emailSecret() {
+  if (!db.emailSecret) db.emailSecret = crypto.randomBytes(32).toString('hex');
+  return db.emailSecret;
+}
+const codeHash = (email, code) => crypto.createHmac('sha256', SECRET + emailSecret()).update(email + ':' + code).digest('hex');
+function emailCfg() {
+  const s = db.settings, pv = clean(s.emailProvider, 20) || String(process.env.EMAIL_PROVIDER || '').trim();
+  return {
+    provider: ['brevo', 'resend'].includes(pv.toLowerCase()) ? pv.toLowerCase() : '',
+    key: clean(s.emailApiKey, 300) || String(process.env.EMAIL_API_KEY || '').trim(),
+    from: clean(s.emailFrom, 200) || String(process.env.EMAIL_FROM || '').trim(),
+  };
+}
+const maskKey = (k) => (k ? '****' + String(k).slice(-4) : '');
+const settingsView = () => ({ ...db.settings, emailApiKey: maskKey(db.settings.emailApiKey) });
+async function sendEmail(to, subject, text, html) {
+  const cfg = emailCfg();
+  if (!cfg.provider || !cfg.key || !cfg.from) throw Object.assign(new Error('Email is not configured.'), { notConfigured: true });
+  let r;
+  if (cfg.provider === 'brevo') {
+    const mt = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(cfg.from);
+    const sender = mt ? { name: mt[1].trim() || undefined, email: mt[2].trim() } : { email: cfg.from };
+    r = await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': cfg.key, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ sender, to: [{ email: to }], subject, htmlContent: html, textContent: text }), signal: AbortSignal.timeout(10000) });
+  } else {
+    r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: cfg.from, to: [to], subject, html, text }), signal: AbortSignal.timeout(10000) });
+  }
+  if (!r.ok) throw new Error('Email provider error ' + r.status + ': ' + (await r.text()).slice(0, 200));
+}
+async function emailStart(email, ip) {
+  const cfg = emailCfg(), configured = cfg.provider && cfg.key && cfg.from;
+  if (!configured && !DEV_LOGIN()) return { code: 503, error: 'Email sign-in is being set up. Please check back soon, or use another sign-in option.' };
+  const now = Date.now(), all = emailCodes();
+  for (const k of Object.keys(all)) if (all[k].exp < now && now - (all[k].sentAt || 0) > 3600000) delete all[k];
+  const key = sha(email);
+  const rec = all[key] || { sends: [] };
+  rec.sends = (rec.sends || []).filter((t) => now - t < 3600000);
+  if (rec.sends.length && now - rec.sends[rec.sends.length - 1] < EMAIL_COOLDOWN()) return { code: 429, error: 'Please wait 30 seconds before asking for another code.' };
+  if (rec.sends.length >= EMAIL_HOURLY) return { code: 429, error: 'Too many codes requested for this email. Please try again in an hour.' };
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const prev = { ...rec, sends: rec.sends.slice() };
+  rec.sends.push(now);
+  Object.assign(rec, { h: codeHash(email, code), exp: now + EMAIL_TTL(), att: 0, sentAt: now });
+  all[key] = rec;
+  if (configured) {
+    const mins = Math.round(EMAIL_TTL() / 60000) || 1;
+    const text = 'Your CGR Carwash code is ' + code + '. It expires in ' + mins + ' minutes.\n\nIf you did not ask for this, you can ignore this email.';
+    const html = '<p>Your CGR Carwash code is <b style="font-size:20px;letter-spacing:2px">' + code + '</b>.</p><p>It expires in ' + mins + ' minutes.</p><p style="font-size:13px">If you did not ask for this, you can ignore this email.</p>';
+    try { await sendEmail(email, 'Your CGR Carwash code: ' + code, text, html); }
+    catch (e) { console.error('Email send failed:', e.message); all[key] = prev; if (!prev.h) delete all[key]; return { code: 502, error: 'We could not send the email right now. Please try again shortly.' }; }
+  } else console.log('[dev] email sign-in code for ' + email + ': ' + code);
+  save();
+  return { code: 200, dev: configured ? undefined : code };
+}
+function emailVerify(email, code) {
+  const all = emailCodes(), key = sha(email), rec = all[key];
+  const bad = { error: 'That code is not right or has expired. Request a new one.' };
+  if (!rec || !rec.h || rec.exp < Date.now()) return bad;
+  const ok = /^\d{6}$/.test(code) && crypto.timingSafeEqual(Buffer.from(codeHash(email, code)), Buffer.from(rec.h));
+  if (!ok) {
+    rec.att = (rec.att || 0) + 1;
+    if (rec.att >= 5) { rec.h = ''; rec.exp = 0; }
+    save();
+    return bad;
+  }
+  rec.h = ''; rec.exp = 0;
+  return { ok: true };
+}
+
+let appleKeys = { at: 0, keys: [] };
+const b64j = (x) => JSON.parse(Buffer.from(x, 'base64url').toString());
+async function verifyGoogle(token) {
+  const cid = clientIds().google;
+  if (!cid) throw new Error('Google sign-in is not set up yet.');
+  if (typeof token !== 'string' || token.length < 20 || token.length > 4000) throw new Error('Google sign-in failed. Please try again.');
+  let j;
+  try {
+    const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token), { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error('bad');
+    j = await r.json();
+  } catch { throw new Error('Google sign-in failed. Please try again.'); }
+  if (j.aud !== cid || !['accounts.google.com', 'https://accounts.google.com'].includes(j.iss) || String(j.email_verified) !== 'true' || !(Number(j.exp) * 1000 > Date.now()) || !j.sub || !j.email) throw new Error('Google sign-in could not be verified.');
+  return { provider: 'google', sub: String(j.sub), email: j.email, name: j.name || '' };
+}
+async function verifyApple(token) {
+  const cid = clientIds().apple;
+  if (!cid) throw new Error('Apple sign-in is not set up yet.');
+  const bad = new Error('Apple sign-in could not be verified.');
+  const parts = typeof token === 'string' && token.length < 6000 ? token.split('.') : [];
+  if (parts.length !== 3) throw bad;
+  let head, claims;
+  try { head = b64j(parts[0]); claims = b64j(parts[1]); } catch { throw bad; }
+  if (head.alg !== 'RS256' || !head.kid) throw bad;
+  if (Date.now() - appleKeys.at > 3600000 || !appleKeys.keys.some((k) => k.kid === head.kid)) {
+    try {
+      const r = await fetch('https://appleid.apple.com/auth/keys', { signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error('bad');
+      appleKeys = { at: Date.now(), keys: (await r.json()).keys || [] };
+    } catch { throw new Error('Apple sign-in failed. Please try again.'); }
+  }
+  const jwk = appleKeys.keys.find((k) => k.kid === head.kid);
+  if (!jwk) throw bad;
+  let ok = false;
+  try { ok = crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), crypto.createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url')); } catch { ok = false; }
+  if (!ok || claims.iss !== 'https://appleid.apple.com' || claims.aud !== cid || !(Number(claims.exp) * 1000 > Date.now()) || !claims.sub) throw bad;
+  return { provider: 'apple', sub: String(claims.sub), email: claims.email || '', name: '' };
+}
+
 /* ---------- routes ---------- */
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
@@ -494,7 +740,7 @@ async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: ${SB_URL}; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://maps.google.com https://www.google.com; frame-ancestors 'none'`);
+  res.setHeader('Content-Security-Policy', `default-src 'self'; img-src 'self' data: ${SB_URL}; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; script-src 'self' https://accounts.google.com/gsi/client https://appleid.cdn-apple.com; connect-src 'self' https://accounts.google.com/gsi/ https://appleid.apple.com; frame-src https://maps.google.com https://www.google.com https://accounts.google.com/gsi/ https://appleid.apple.com; frame-ancestors 'none'`);
 
   if (!USE_SB && /^\/photos\/[\w.-]+\.jpg$/.test(p)) {
     return fs.readFile(path.join(DATA_DIR, 'photos', path.basename(p)), (err, data) => {
@@ -541,6 +787,8 @@ async function handle(req, res) {
     if (body.website) return send(res, 201, { ref: 'CGR-000000-0000' });
     try {
       const b = buildBooking(body, false);
+      const cust = getCustomer(req);
+      if (cust) { b.customerId = cust.id; if (!b.email) b.email = cust.email || ''; if (body.ref) attachReferral(cust, body.ref); }
       addHistory(b, 'Booking submitted', 'customer');
       db.bookings.push(b); save(); emitBooking(b);
       return send(res, 201, { ref: b.ref });
@@ -571,6 +819,77 @@ async function handle(req, res) {
       b.review = { rating, comment: clean(body.comment, 500), at: nowIso() };
       addHistory(b, `Customer review: ${rating}★`, 'customer', false); save();
       return send(res, 200, publicView(b));
+    }
+    return fail(res, 405, 'Method not allowed');
+  }
+
+  /* --- customer accounts --- */
+  if (p === '/api/auth/config' && m === 'GET') {
+    const ids = clientIds(), L = loy();
+    return send(res, 200, { google: ids.google || null, apple: ids.apple || null, dev: DEV_LOGIN(), goal: L.goal, reward: L.reward, note: L.note, enabled: L.enabled });
+  }
+  if (/^\/api\/auth\/(google|apple|dev|logout)$/.test(p) && m === 'POST') {
+    if (limited('auth:' + ip, 30, 900000)) return fail(res, 429, 'Too many attempts. Please try again later.');
+    const kind = p.split('/').pop();
+    if (kind === 'logout') return send(res, 200, { ok: true }, { 'Set-Cookie': endSession(req) });
+    try {
+      let ident;
+      if (kind === 'google') ident = await verifyGoogle(body.credential);
+      else if (kind === 'apple') { ident = await verifyApple(body.id_token); ident.name = clean(body.name, 80); }
+      else {
+        if (!DEV_LOGIN()) return fail(res, 404, 'Not found');
+        const email = clean(body.email, 100).toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw new Error('Enter an email.');
+        ident = { provider: 'dev', sub: email, email, name: clean(body.name, 80) };
+      }
+      const { c } = upsertCustomer(ident.provider, ident.sub, ident.email, ident.name);
+      if (body.ref) attachReferral(c, body.ref);
+      save();
+      return send(res, 200, meView(c), { 'Set-Cookie': startSession(req, c) });
+    } catch (e) { return fail(res, 401, e.message); }
+  }
+  if (p === '/api/auth/email/start' && m === 'POST') {
+    if (limited('estart:' + ip, 20, 3600000)) return fail(res, 429, 'Too many attempts. Please try again later.');
+    const email = clean(body.email, 100).toLowerCase();
+    if (!validEmail(email)) return fail(res, 400, 'Enter a valid email address.');
+    const r = await emailStart(email, ip);
+    if (r.error) return fail(res, r.code, r.error);
+    return send(res, 200, { ok: true, message: 'If that email can receive mail, a 6-digit code is on its way. Check your spam folder.', ...(r.dev ? { devCode: r.dev } : {}) });
+  }
+  if (p === '/api/auth/email/verify' && m === 'POST') {
+    if (limited('everify:' + ip, 30, 900000)) return fail(res, 429, 'Too many attempts. Please try again later.');
+    const email = clean(body.email, 100).toLowerCase(), code = String(body.code || '').replace(/\s/g, '');
+    if (!validEmail(email)) return fail(res, 400, 'Enter a valid email address.');
+    const r = emailVerify(email, code);
+    if (!r.ok) return fail(res, 401, r.error);
+    const { c } = upsertCustomer('email', email, email, '');
+    c.emailVerified = true;
+    if (body.ref) attachReferral(c, body.ref);
+    save();
+    return send(res, 200, meView(c), { 'Set-Cookie': startSession(req, c) });
+  }
+  if (p === '/api/me' || p === '/api/me/referral') {
+    const c = getCustomer(req);
+    if (!c) return fail(res, 401, 'Please sign in.');
+    if (p === '/api/me' && m === 'GET') return send(res, 200, meView(c));
+    if (p === '/api/me' && m === 'PUT') {
+      if (typeof body.name === 'string' && clean(body.name, 80).length >= 2) c.name = clean(body.name, 80);
+      if (typeof body.phone === 'string') {
+        if (!body.phone.trim()) c.phone = '';
+        else {
+          const np = normPhone(body.phone);
+          if (!np) return fail(res, 400, 'Please enter a valid Philippine mobile number (e.g. 0917 123 4567).');
+          if (custs().some((x) => x !== c && x.phone && samePhone(x.phone, np))) return fail(res, 400, 'That number is already linked to another account.');
+          c.phone = np;
+        }
+      }
+      save();
+      return send(res, 200, meView(c));
+    }
+    if (p === '/api/me/referral' && m === 'POST') {
+      if (!attachReferral(c, body.code)) return fail(res, 400, 'That referral code cannot be used. It must be a friend\'s code and you must be a new customer.');
+      save();
+      return send(res, 200, meView(c));
     }
     return fail(res, 405, 'Method not allowed');
   }
@@ -616,6 +935,7 @@ async function handle(req, res) {
       const b = buildBooking(body, true);
       b.status = STATUSES.includes(body.status) ? body.status : 'confirmed';
       addHistory(b, 'Created by staff (walk-in/phone)', who);
+      awardStamp(b);
       db.bookings.push(b); save(); emitBooking(b);
       return send(res, 201, adminView(b));
     } catch (e) { return fail(res, 400, e.message); }
@@ -624,9 +944,11 @@ async function handle(req, res) {
   if (t) {
     const b = db.bookings.find((x) => x.ref === t[1].toUpperCase());
     if (!b) return fail(res, 404, 'Not found');
-    if (m === 'GET') return send(res, 200, adminView(b));
+    if (m === 'GET') return send(res, 200, { ...adminView(b), loyalty: loyaltyFor(b) });
     if (m === 'PATCH') {
+      const was = b.status;
       try { applyAction(b, body, who); } catch (e) { return fail(res, 400, e.message); }
+      if (body.action === 'status' && was !== 'completed') awardStamp(b);
       save(); emitBooking(b);
       return send(res, 200, adminView(b));
     }
@@ -689,6 +1011,35 @@ async function handle(req, res) {
     save();
     return send(res, 200, { promos: promoList() });
   }
+  if (p === '/api/admin/loyalty' && m === 'GET') {
+    const q = (url.searchParams.get('q') || '').toLowerCase().trim();
+    const L = loy();
+    const list = custs().filter((c) => !q || [c.name, c.email, c.phone, c.code].some((x) => String(x || '').toLowerCase().includes(q)) || (q.replace(/\D/g, '') && c.phone && samePhone(c.phone, q)))
+      .sort((a, z) => (z.stamps || 0) - (a.stamps || 0) || z.createdAt.localeCompare(a.createdAt)).slice(0, 300)
+      .map((c) => ({ name: c.name, email: c.email, phone: c.phone || '', stamps: c.stamps || 0, visits: c.visits || 0, code: c.code, token: c.cardId, ready: (c.stamps || 0) >= L.goal }));
+    return send(res, 200, { customers: list, total: custs().length, settings: L });
+  }
+  const lm = /^\/api\/admin\/loyalty\/([A-Za-z0-9_-]+)$/.exec(p);
+  if (lm) {
+    const c = custs().find((x) => x.cardId === lm[1] || x.code === lm[1].toUpperCase());
+    if (!c) return fail(res, 404, 'Card not found');
+    const detail = () => ({ customer: { name: c.name, email: c.email, phone: c.phone || '', provider: c.provider, createdAt: c.createdAt, code: c.code, referredBy: (custs().find((x) => x.id === c.referredBy) || {}).name || '' }, card: cardView(c), referrals: referralsOf(c), bookings: bookingsOf(c).slice(0, 10) });
+    if (m === 'GET') return send(res, 200, detail());
+    if (m === 'POST') {
+      let applied = 0;
+      try {
+        if (body.action === 'add') { c.stamps = (c.stamps || 0) + 1; logCard(c, clean(body.note, 100) || 'Stamp added by ' + who, 1); }
+        else if (body.action === 'remove') {
+          if (!(c.stamps > 0)) throw new Error('No stamps to remove.');
+          c.stamps -= 1; logCard(c, clean(body.note, 100) || 'Stamp removed by ' + who, -1);
+        } else if (body.action === 'redeem') applied = redeemCard(c, who, clean(body.ref, 40));
+        else throw new Error('Unknown action');
+      } catch (e) { return fail(res, 400, e.message); }
+      save();
+      return send(res, 200, { ...detail(), applied });
+    }
+    return fail(res, 405, 'Method not allowed');
+  }
   if (p === '/api/admin/services' && m === 'GET') return send(res, 200, { services: db.services, sizes: SIZES });
   if (p === '/api/admin/services' && m === 'PUT') {
     if (!Array.isArray(body.services)) return fail(res, 400, 'Bad data');
@@ -715,7 +1066,15 @@ async function handle(req, res) {
     save();
     return send(res, 200, { services: db.services });
   }
-  if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, { settings: db.settings });
+  if (p === '/api/admin/settings' && m === 'GET') return send(res, 200, { settings: settingsView() });
+  if (p === '/api/admin/email/test' && m === 'POST') {
+    const to = clean(body.to, 100).toLowerCase();
+    if (!validEmail(to)) return fail(res, 400, 'Enter a valid email address.');
+    if (limited('etest:' + who, 10, 3600000)) return fail(res, 429, 'Too many test emails. Try again later.');
+    try { await sendEmail(to, 'CGR Carwash test email', 'This is a test email from CGR Carwash. Email sign-in is working.', '<p>This is a test email from CGR Carwash. Email sign-in is working.</p>'); }
+    catch (e) { return fail(res, 400, e.notConfigured ? 'Set the provider, API key and from address, save settings, then try again.' : e.message); }
+    return send(res, 200, { ok: true });
+  }
   if (p === '/api/admin/settings' && m === 'PUT') {
     const s = db.settings, n = body.settings || {};
     if (n.business) for (const k of ['name', 'phone', 'address', 'facebook']) s.business[k] = clean(n.business[k], 160);
@@ -735,8 +1094,17 @@ async function handle(req, res) {
     if ('inspectionOnTrack' in n) s.inspectionOnTrack = !!n.inspectionOnTrack;
     if (n.homeServiceFee >= 0) s.homeServiceFee = Math.min(100000, Number(n.homeServiceFee));
     if (typeof n.homeServiceNote === 'string') s.homeServiceNote = clean(n.homeServiceNote, 300);
+    if (typeof n.emailProvider === 'string') s.emailProvider = ['brevo', 'resend'].includes(n.emailProvider) ? n.emailProvider : '';
+    if (typeof n.emailApiKey === 'string' && !n.emailApiKey.startsWith('****')) s.emailApiKey = clean(n.emailApiKey, 300);
+    if (typeof n.emailFrom === 'string') s.emailFrom = clean(n.emailFrom, 200);
+    if (typeof n.googleClientId === 'string') s.googleClientId = clean(n.googleClientId, 200);
+    if (typeof n.appleClientId === 'string') s.appleClientId = clean(n.appleClientId, 200);
+    if (n.loyaltyGoal >= 1) s.loyaltyGoal = Math.min(50, Math.floor(Number(n.loyaltyGoal)));
+    if (typeof n.loyaltyReward === 'string' && clean(n.loyaltyReward, 100)) s.loyaltyReward = clean(n.loyaltyReward, 100);
+    if (typeof n.loyaltyNote === 'string') s.loyaltyNote = clean(n.loyaltyNote, 400);
+    if ('loyaltyEnabled' in n) s.loyaltyEnabled = !!n.loyaltyEnabled;
     save();
-    return send(res, 200, { settings: s });
+    return send(res, 200, { settings: settingsView() });
   }
   if (p === '/api/admin/password' && m === 'POST') {
     const a = db.admins.find((x) => x.username === who);

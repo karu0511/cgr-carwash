@@ -10,6 +10,7 @@ const PAGES = [
   ['calendar', 'Calendar', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
   ['bookings', 'Bookings', '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'],
   ['walkin', 'Walk-ins', '<path d="M12 5v14M5 12h14"/>'],
+  ['loyalty', 'Loyalty', '<circle cx="12" cy="12" r="9"/><path d="M8 12.500l3 3 5-6"/>'],
   ['reminders', 'Reminders', '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.700 21a2 2 0 0 1-3.400 0"/>'],
   ['services', 'Services & Prices', '<path d="M12 3c3 4 6 6.5 6 10a6 6 0 0 1-12 0c0-3.500 3-6 6-10z"/>'],
   ['promos', 'Promo Codes', '<path d="M20 12l-8 8-9-9V3h8l9 9z"/><circle cx="7.500" cy="7.500" r="1"/>'],
@@ -57,7 +58,7 @@ function connect() {
     if (document.hidden) return;
     const before = JSON.stringify(COUNTS);
     await refreshCounts();
-    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|promos|reports|inspect)/.test(location.hash) && !dlg.open) route(true);
+    if (before !== JSON.stringify(COUNTS) && !/^#\/(walkin|settings|services|promos|reports|inspect|loyalty)/.test(location.hash) && !dlg.open) route(true);
   }, 20000);
   ES = { close: () => clearInterval(t) };
 }
@@ -121,7 +122,7 @@ let routeSeq = 0, navCount = 0;
 function setBack(page, arg) {
   let bar = $('#backbar');
   if (!bar) { bar = document.createElement('div'); bar.id = 'backbar'; $('#view').before(bar); }
-  const parent = page === 'inspect' ? '#/b/' + arg : page === 'b' ? '#/bookings' : '#/dashboard';
+  const parent = page === 'inspect' ? '#/b/' + arg : page === 'b' ? '#/bookings' : page === 'loyalty' ? '#/loyalty' : '#/dashboard';
   const home = !page || page === 'dashboard';
   bar.hidden = home;
   bar.innerHTML = home ? '' : '<button class="backbtn" type="button">&#8592; Back</button>';
@@ -137,7 +138,7 @@ async function route(silent) {
   const seq = ++routeSeq;
   if (!silent) { navCount++; setBack(page, arg); }
   try {
-    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, b: vBooking, inspect: vInspect }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
+    const html = await ({ dashboard: vDashboard, pending: vPending, calendar: vCalendar, bookings: vBookings, walkin: vWalkin, reminders: vReminders, services: vServices, promos: vPromos, reports: vReports, settings: vSettings, loyalty: vLoyalty, b: vBooking, inspect: vInspect }[page] || vDashboard)(arg, new URLSearchParams(qs || ''));
     if (seq !== routeSeq) return;
     if (html != null) { if (silent && document.activeElement && /input|textarea|select/i.test(document.activeElement.tagName)) return; view.innerHTML = html; }
   } catch (ex) {
@@ -336,6 +337,7 @@ async function vBooking(ref) {
     <div class="cols" style="margin-top:18px"><div class="stack">
       <div class="card"><h3>Customer &amp; schedule</h3><dl class="kv"><dt>Phone</dt><dd>${phone}</dd>${b.email ? `<dt>Email</dt><dd>${esc(b.email)}</dd>` : ''}<dt>Vehicle</dt><dd>${esc([b.vehicle.make, b.vehicle.plate].filter(Boolean).join(' · ') || '—')} (${b.size})</dd><dt>Schedule</dt><dd>${fmtDate(b.date)} · ${fmtTime(b.time)} · ~${b.durationHours}h</dd>${b.startedAt ? `<dt>Started</dt><dd>${fmtStamp(b.startedAt)}</dd>` : ''}${b.finishedAt ? `<dt>Finished</dt><dd>${fmtStamp(b.finishedAt)}</dd>` : ''}<dt>Duration</dt><dd><b>${b.durationHours}h</b> <span class="row" style="display:inline-flex;gap:6px;flex-wrap:wrap;margin-left:6px"><button class="btn sm" data-dur="-0.5">-30m</button><button class="btn sm" data-dur="0.5">+30m</button><button class="btn sm" data-dur="1">+1h</button><button class="btn sm" data-dur="set">Set&hellip;</button></span></dd>${b.proposed ? `<dt>Proposed</dt><dd>${fmtDate(b.proposed.date)} ${fmtTime(b.proposed.time)}</dd>` : ''}${b.homeService ? `<dt>Home service</dt><dd>${esc(b.address || '—')}${b.geo ? `<br><a target="_blank" rel="noopener" href="https://www.google.com/maps?q=${b.geo.lat},${b.geo.lng}">📍 Open in Google Maps</a><br><iframe class="mapframe" title="Customer location" loading="lazy" referrerpolicy="no-referrer" src="https://maps.google.com/maps?q=${b.geo.lat},${b.geo.lng}&z=17&output=embed"></iframe>` : '<br><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(b.address || '') + '">Search address in Google Maps</a> <span class="muted small">(no pin shared)</span>'}</dd>` : ''}${b.customerNote ? `<dt>Customer note</dt><dd>${esc(b.customerNote)}</dd>` : ''}</dl>
         <div class="row" style="margin-top:14px"><a class="btn" href="tel:${phone}">📞 Call</a><a class="btn" href="sms:${phone}">💬 SMS</a>${b.email ? `<a class="btn" href="mailto:${esc(b.email)}">✉ Email</a>` : ''}<button class="btn" data-resched>Change date/time</button></div></div>
+      ${loyaltyCard(b)}
       <div class="card"><h3>Invoice <span class="tag">${t.payStatus}</span></h3>${invEditor()}
         <h3 style="margin-top:22px">Payments</h3>${b.invoice.payments.map((p, i) => `<div class="row" style="align-items:center"><span>${peso(p.amount)} · ${esc(p.method)} · ${fmtDate(p.date)}</span><button class="btn sm" style="flex:0 0 auto" data-rp="${i}">Remove</button></div>`).join('') || '<p class="muted small">No payments yet.</p>'}
         <div class="row" style="margin-top:8px"><input id="pamt" type="number" min="0" step="0.01" placeholder="Amount"><select id="pmeth"><option>Cash</option><option>GCash</option><option>Maya</option><option>Card</option><option>Bank Transfer</option></select><button class="btn" data-pay style="flex:0 0 auto">Record payment</button></div>
@@ -537,8 +539,13 @@ async function vSettings() {
       e.preventDefault();
       const g = (n) => $(`[name="${n}"]`);
       const hours = {}; for (let d = 0; d < 7; d++) hours[d] = { open: g('o' + d).value, close: g('c' + d).value, closed: g('x' + d).checked };
-      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, depositPercent: +g('dpct').value || 0, depositNote: g('dnote').value, inspectionEnabled: g('inspon').checked, inspectionOnTrack: g('inspshow').checked, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
+      const body = { business: { name: g('bname').value, phone: g('bphone').value, address: g('baddr').value, facebook: g('bfb').value, mapLink: g('bmap').value }, blockedPhones: g('blocked').value, addons: g('addons').value, hours, emailProvider: g('eprov').value, emailApiKey: g('ekey').value, emailFrom: g('efrom').value, googleClientId: g('gid').value, appleClientId: g('aid').value, loyaltyGoal: +g('lgoal').value, loyaltyReward: g('lrew').value, loyaltyNote: g('lnote').value, loyaltyEnabled: g('lon').checked, bays: +g('bays').value, vatPercent: +g('vat').value, homeServiceNote: g('hsn').value, homeServiceFee: +g('hsf').value || 0, depositPercent: +g('dpct').value || 0, depositNote: g('dnote').value, inspectionEnabled: g('inspon').checked, inspectionOnTrack: g('inspshow').checked, blackout: g('blackout').value.split(/[\s,]+/).filter(Boolean) };
       try { CFGA.settings = (await api('/admin/settings', { method: 'PUT', body: { settings: body } })).settings; toast('Settings saved'); } catch (ex) { toast(ex.message); }
+    };
+    $('#etest').onclick = async () => {
+      const to = $('#etto').value.trim();
+      if (!to) return toast('Enter an email to send the test to');
+      try { await api('/admin/email/test', { method: 'POST', body: { to } }); toast('Test email sent. Check the inbox and spam folder.'); } catch (ex) { toast(ex.message); }
     };
     $('#pwf').onsubmit = async (e) => {
       e.preventDefault(); const f = new FormData(e.target);
@@ -558,10 +565,101 @@ async function vSettings() {
     <div class="row"><div><label>Home service fee (₱, 0 = staff quotes later)</label><input type="number" min="0" name="hsf" value="${s.homeServiceFee || 0}"></div><div><label>Home service note</label><input name="hsn" value="${esc(s.homeServiceNote)}"></div></div>
     <div><label>Invoice add-ons (one per line: Name | Price). Shown as quick buttons on each invoice.</label><textarea name="addons" rows="5">${esc((s.addons || DEFAULT_ADDONS).map((a) => a.name + ' | ' + a.price).join('\n'))}</textarea></div>
     <div><label>Blocked phone numbers (fake bookers, separated by comma or space)</label><textarea name="blocked">${esc((s.blockedPhones || []).join(', '))}</textarea></div>
+    <h3>Email sign-in</h3>
+    <p class="muted small" style="margin:0">Customers sign in with a 6-digit code sent by email. Save settings first, then send a test.</p>
+    <div class="row"><div><label>Provider</label><select name="eprov"><option value="">Not set</option><option value="brevo" ${s.emailProvider === 'brevo' ? 'selected' : ''}>Brevo (300/day free)</option><option value="resend" ${s.emailProvider === 'resend' ? 'selected' : ''}>Resend (3000/month free)</option></select></div><div><label>API key</label><input type="password" name="ekey" autocomplete="new-password" value="${esc(s.emailApiKey || '')}"></div></div>
+    <div><label>From address (verified sender, e.g. CGR Carwash &lt;hello@yourdomain.com&gt;)</label><input name="efrom" autocomplete="off" value="${esc(s.emailFrom || '')}"></div>
+    <div class="row" style="align-items:flex-end"><div><label>Send test email to</label><input type="email" id="etto" autocomplete="off"></div><button type="button" class="btn" id="etest" style="flex:0 0 auto">Send test email</button></div>
+    <h3>Customer sign-in &amp; loyalty</h3>
+    <div class="row"><div><label>Google client ID</label><input name="gid" autocomplete="off" value="${esc(s.googleClientId || '')}"></div><div><label>Apple Services ID</label><input name="aid" autocomplete="off" value="${esc(s.appleClientId || '')}"></div></div>
+    <div class="row"><div><label>Stamps needed</label><input type="number" min="1" max="50" name="lgoal" value="${s.loyaltyGoal || 5}"></div><div><label>Reward</label><input name="lrew" value="${esc(s.loyaltyReward || 'Free Interior Detail')}"></div></div>
+    <div><label>Loyalty terms</label><input name="lnote" value="${esc(s.loyaltyNote || '')}"></div>
+    <label class="chk"><input type="checkbox" name="lon" ${s.loyaltyEnabled !== false ? 'checked' : ''}> Loyalty program enabled</label>
     <button class="btn primary">Save settings</button></form>
     <form id="pwf" class="card" style="max-width:720px;margin-top:16px"><h3>Change password</h3><label>Current password</label><input type="password" name="current" autocomplete="current-password" required><label>New password (min 8)</label><input type="password" name="next" autocomplete="new-password" minlength="8" required><div class="err" id="pwe"></div><button class="btn" style="margin-top:12px">Change password</button></form>`;
 }
 
+/* ---------- loyalty ---------- */
+let LQ = '';
+async function vLoyalty(token) {
+  return token ? vCard(token) : vLoyaltyList();
+}
+async function vLoyaltyList() {
+  const r = await api('/admin/loyalty?q=' + encodeURIComponent(LQ));
+  const L = r.settings;
+  setTimeout(() => {
+    const go2 = () => { LQ = $('#lq').value.trim(); route(); };
+    $('#lq').onkeydown = (e) => { if (e.key === 'Enter') go2(); };
+    $('#lgo').onclick = go2;
+    $('#lscan').onclick = async () => {
+      if (!('BarcodeDetector' in window)) return toast('Scanning is not supported in this browser. Use your phone camera to scan the customer QR code.');
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        const v = document.createElement('video'); v.srcObject = stream; v.setAttribute('playsinline', ''); await v.play();
+        dlg.innerHTML = '<div id="scanbox"></div><div class="row" style="margin-top:12px"><button type="button" class="btn" data-x>Cancel</button></div>';
+        dlg.querySelector('#scanbox').appendChild(v); v.style.width = '100%';
+        let stop = false;
+        const end = () => { stop = true; stream.getTracks().forEach((t) => t.stop()); dlg.close(); };
+        dlg.querySelector('[data-x]').onclick = end; dlg.oncancel = () => { stop = true; stream.getTracks().forEach((t) => t.stop()); };
+        dlg.showModal();
+        const det = new BarcodeDetector({ formats: ['qr_code'] });
+        while (!stop) {
+          const codes = await det.detect(v).catch(() => []);
+          const m = codes.map((c) => /#\/loyalty\/([A-Za-z0-9_-]+)/.exec(c.rawValue)).find(Boolean);
+          if (m) { end(); location.hash = '#/loyalty/' + m[1]; return; }
+          await new Promise((ok) => setTimeout(ok, 300));
+        }
+      } catch { if (stream) stream.getTracks().forEach((t) => t.stop()); toast('Could not open the camera. Use your phone camera to scan the customer QR code.'); }
+    };
+    $('#lsf').onsubmit = async (e) => {
+      e.preventDefault();
+      const g = (n) => $(`#lsf [name="${n}"]`);
+      try { await api('/admin/settings', { method: 'PUT', body: { settings: { loyaltyGoal: +g('goal').value, loyaltyReward: g('reward').value, loyaltyNote: g('note').value, loyaltyEnabled: g('on').checked } } }); toast('Loyalty settings saved'); route(); } catch (ex) { toast(ex.message); }
+    };
+  });
+  return `<h1>Loyalty</h1>
+    <div class="card"><div class="row" style="flex-wrap:nowrap"><input id="lq" placeholder="Search name, email, phone or code" value="${esc(LQ)}"><button class="btn" id="lgo" style="flex:0 0 auto">Search</button><button class="btn primary" id="lscan" style="flex:0 0 auto">Scan QR</button></div>
+    <p class="muted small">${r.total} member${r.total === 1 ? '' : 's'}. Customers sign in on the website (Account) to get a card.</p>
+    ${r.customers.map((c) => `<a class="brow" href="#/loyalty/${c.token}"><div><b>${esc(c.name)}</b><div class="muted small">${esc(c.email || c.phone || '')} &middot; ${esc(c.code)}</div></div><span class="tag">${c.stamps}/${L.goal}${c.ready ? ' &#127873; ready' : ''}</span></a>`).join('') || '<p class="muted">No customers found.</p>'}</div>
+    <form id="lsf" class="card stack" style="max-width:720px;margin-top:16px"><h3>Loyalty settings</h3>
+    <div class="row"><div><label>Stamps needed</label><input type="number" min="1" max="50" name="goal" value="${L.goal}"></div><div><label>Reward</label><input name="reward" value="${esc(L.reward)}"></div></div>
+    <div><label>Terms shown to customers</label><textarea name="note" rows="3">${esc(L.note)}</textarea></div>
+    <label class="chk"><input type="checkbox" name="on" ${L.enabled ? 'checked' : ''}> Loyalty program enabled</label><button class="btn primary">Save</button></form>`;
+}
+async function vCard(token) {
+  const r = await api('/admin/loyalty/' + encodeURIComponent(token));
+  const c = r.card, cu = r.customer;
+  setTimeout(() => {
+    const post = async (body, msg) => { try { await api('/admin/loyalty/' + encodeURIComponent(token), { method: 'POST', body }); toast(msg); route(); } catch (ex) { toast(ex.message); } };
+    $('#ladd').onclick = () => post({ action: 'add' }, 'Stamp added');
+    $('#lrem').onclick = () => post({ action: 'remove' }, 'Stamp removed');
+    $('#lred').onclick = async () => {
+      const o = await ask('Redeem reward', `<p>${esc(c.reward)} for ${esc(cu.name)}. This uses ${c.goal} stamps.</p><label>Note (optional)</label><input name="note">`, 'Redeem');
+      if (o) post({ action: 'redeem', note: o.note }, 'Reward redeemed');
+    };
+  });
+  return `<h1 style="margin:6px 0">${esc(cu.name)}</h1><div class="muted">${esc(cu.email || '')} ${cu.phone ? '&middot; ' + esc(cu.phone) : ''} &middot; ${esc(cu.code)} &middot; ${esc(cu.provider)}${cu.referredBy ? ' &middot; referred by ' + esc(cu.referredBy) : ''}</div>
+    <div class="cols" style="margin-top:18px"><div class="stack"><div class="card"><h3>Card: ${c.stamps} / ${c.goal} ${c.ready ? '<span class="tag">Reward ready</span>' : ''}</h3>
+      <div class="lc-stamps" style="grid-template-columns:repeat(${Math.min(c.goal, 7)},1fr)">${Array.from({ length: c.goal }, (_, i) => `<div class="lc-s ${i < c.stamps ? 'f' : ''}">${i < c.stamps ? '&#10003;' : i + 1}</div>`).join('')}</div>
+      <p class="muted small">${esc(c.reward)}</p>
+      <div class="row"><button class="btn primary" id="ladd">+ Stamp</button><button class="btn" id="lrem">&minus; Stamp</button><button class="btn ${c.ready ? 'primary' : ''}" id="lred" ${c.ready ? '' : 'disabled'}>Redeem reward</button></div></div>
+      <div class="card"><h3>Recent bookings</h3>${r.bookings.map((b) => `<a class="brow" href="#/b/${esc(b.ref)}"><div><b>${esc(b.services)}</b><div class="muted small">${esc(b.ref)} &middot; ${fmtDate(b.date)}</div></div>${badge(b.status)}</a>`).join('') || '<p class="muted small">None</p>'}</div></div>
+    <div class="stack"><div class="card"><h3>History</h3>${c.log.map((l) => `<p class="small" style="display:flex;justify-content:space-between;gap:8px"><span>${esc(l.text)}<br><span class="muted">${fmtStamp(l.at)}</span></span><span class="tag">${l.delta > 0 ? '+' : ''}${l.delta}</span></p>`).join('') || '<p class="muted small">Nothing yet</p>'}</div>
+    <div class="card"><h3>Referrals</h3>${r.referrals.map((x) => `<p class="small">${esc(x.name)} <span class="muted">${x.done ? '&middot; 1st job done' : '&middot; waiting'}</span></p>`).join('') || '<p class="muted small">None</p>'}</div></div></div>`;
+}
+
+const loyaltyCard = (b) => {
+  const l = b.loyalty;
+  if (!l || !l.enabled) return '';
+  return `<div class="card"><h3>Loyalty <a class="tag" href="#/loyalty/${l.token}">${esc(l.name)}</a></h3><p style="margin:0">Stamps: <b>${l.stamps} / ${l.goal}</b> ${b.status === 'completed' ? '' : '<span class="muted small">(stamp is added when completed)</span>'}</p>${l.ready && !l.applied ? `<button class="btn sm primary" data-lredeem="${l.token}" style="margin-top:8px">Redeem on this invoice: ${esc(l.reward)}</button>` : l.applied ? '<p class="muted small" style="margin:8px 0 0">Reward applied to this invoice.</p>' : ''}</div>`;
+};
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-lredeem]'); if (!t) return;
+  const ref = $('#bd') && $('#bd').dataset.ref; if (!ref) return;
+  t.disabled = true;
+  try { await api('/admin/loyalty/' + t.dataset.lredeem, { method: 'POST', body: { action: 'redeem', ref } }); toast('Reward applied'); route(); } catch (ex) { toast(ex.message); t.disabled = false; }
+});
 /* ---------- pre-inspection ---------- */
 const BODY_TYPES = { sedan: 'Sedan', hatchback: 'Hatchback', suv: 'SUV', auv: 'AUV / MPV', pickup: 'Pickup truck', van: 'Van / Minibus' };
 const INSP_RECS = ['Full detail advised', 'Clay bar + polish advised', 'Ceramic coating advised', 'Headlight restoration advised', 'Interior deep clean advised', 'Pet hair removal extra charge', 'Pre-existing damage noted, not caused by service'];
